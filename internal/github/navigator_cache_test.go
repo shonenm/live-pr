@@ -123,3 +123,32 @@ func TestCloneIsolatesFromLaterMutations(t *testing.T) {
 		t.Fatalf("clone snapshots mutated: %d", len(clone.Snapshots))
 	}
 }
+
+func TestSaveNavigatorCacheKeepsOtherProcessFetches(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-prs.json")
+	// Two processes start from the same empty file.
+	a, b := NewNavigatorCache(), NewNavigatorCache()
+	a.PRs = []PR{{Number: 1, Title: "stale", UpdatedAt: "2026-12-01T00:00:00Z"}}
+	a.SetView("Open", a.PRs, 1, "2026-12-01T00:00:00Z")
+	a.SetView("Mine", nil, 0, "2026-12-01T00:00:00Z")
+	b.PRs = []PR{{Number: 1, Title: "fresh", UpdatedAt: "2026-12-02T00:00:00Z"}, {Number: 2}}
+	b.SetView("Mine", b.PRs[1:], 1, "2026-12-02T00:00:00Z")
+	if err := SaveNavigatorCache(path, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveNavigatorCache(path, a); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadNavigatorCache(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, _, _ := got.View("Open")
+	mine, mineView, _ := got.View("Mine")
+	if len(open) != 1 || open[0].Title != "fresh" || len(mine) != 1 || mine[0].Number != 2 || mineView.FetchedAt != "2026-12-02T00:00:00Z" {
+		t.Fatalf("merged cache lost a fetch: open=%+v mine=%+v", open, mine)
+	}
+	if len(a.PRs) != 1 || a.PRs[0].Title != "stale" || len(a.Views["Mine"].Numbers) != 0 {
+		t.Fatalf("save mutated the caller's cache: %+v", a)
+	}
+}
