@@ -219,6 +219,20 @@ func (m *Model) requestPRPage(reset bool) tea.Cmd {
 	return tea.Batch(fetchPRList(m.client, m.prList.generation, key, m.prViewSearch(m.prList.view, m.prList.state, m.prList.filterQuery), cursor, appendPage, len(page.prs)), m.startSpinner())
 }
 
+// refreshPRList refetches the active page, as many rows as are loaded.
+func (m *Model) refreshPRList() tea.Cmd {
+	m.prList.generation++
+	if m.prList.pages == nil {
+		m.prList.pages = map[string]prPageState{}
+	}
+	page := m.prList.pages[m.prList.activePage]
+	page.fresh, page.loading = false, false
+	m.prList.pages[m.prList.activePage] = page
+	// Re-check the branch's own PR too: once it leaves the open view,
+	// nothing else would ever tell the list that it closed.
+	return tea.Batch(m.requestPRPage(true), fetchCurrentBranchPRState(m.client, m.currentBranch))
+}
+
 func (m *Model) applyPRViewState(selectedNumber int) tea.Cmd {
 	m.seedPRPages()
 	desired := m.desiredPRListState()
