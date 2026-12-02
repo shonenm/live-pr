@@ -219,6 +219,33 @@ func (m *Model) requestPRPage(reset bool) tea.Cmd {
 	return tea.Batch(fetchPRList(m.client, m.prList.generation, key, m.prViewSearch(m.prList.view, m.prList.state, m.prList.filterQuery), cursor, appendPage, len(page.prs)), m.startSpinner())
 }
 
+// pollPRList is the minute refresh. Every live-pr process of the repository
+// shares the navigator cache, so when another one fetched this view within
+// the interval its result is taken from the file instead of asking GitHub
+// again. Only the unfiltered view is cached, and a fetch that loaded fewer
+// rows than are on screen is not taken.
+func (m *Model) pollPRList() tea.Cmd {
+	if m.navigatorPath == "" || strings.TrimSpace(m.prList.filterQuery) != "" || m.prList.state != m.standardPRListState(m.prList.view) {
+		return m.refreshPRList()
+	}
+	path, name, generation, key := m.navigatorPath, m.viewName(m.prList.view), m.prList.generation, m.prList.activePage
+	have, loaded := m.navigator.Views[name].FetchedAt, len(m.prList.pages[key].prs)
+	return func() tea.Msg {
+		stale := prListPollStale{generation: generation, key: key}
+		cache, err := gh.LoadNavigatorCache(path)
+		if err != nil {
+			return stale
+		}
+		prs, view, _ := cache.View(name)
+		fetched, err := time.Parse(time.RFC3339, view.FetchedAt)
+		if err != nil || view.FetchedAt <= have || time.Since(fetched) >= prListPollInterval || len(prs) < loaded {
+			return stale
+		}
+		page := gh.PRPage{Repository: cache.Repository, ViewerLogin: cache.ViewerLogin, PRs: prs, TotalCount: view.TotalCount, PageInfo: gh.PageInfo{HasNextPage: view.HasNextPage, EndCursor: view.EndCursor}}
+		return prListRefreshed{generation: generation, key: key, page: page, fetchedAt: view.FetchedAt}
+	}
+}
+
 // refreshPRList refetches the active page, as many rows as are loaded.
 func (m *Model) refreshPRList() tea.Cmd {
 	m.prList.generation++

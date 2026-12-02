@@ -1522,3 +1522,53 @@ func drain(cmd tea.Cmd) []tea.Msg {
 		return nil
 	}
 }
+
+func TestPRListPollTakesAnotherProcessFetch(t *testing.T) {
+	searches := 0
+	newModel := func() Model {
+		m := testModel()
+		m.client = &fakeGH{searchPRs: func(string, string) (gh.PRPage, error) { searches++; return gh.PRPage{}, nil }}
+		m.screen = prListScreen
+		m.navigatorPath = filepath.Join(t.TempDir(), "github-prs.json")
+		m.applyPRViewState(0)
+		return m
+	}
+	save := func(m Model, fetchedAt time.Time) string {
+		other := gh.NewNavigatorCache()
+		other.PRs = []gh.PR{{Number: 7, Title: "from another process", State: "OPEN"}}
+		stamp := fetchedAt.UTC().Format(time.RFC3339)
+		other.SetView(m.viewName(m.prList.view), other.PRs, 1, stamp)
+		if err := gh.SaveNavigatorCache(m.navigatorPath, other); err != nil {
+			t.Fatal(err)
+		}
+		return stamp
+	}
+
+	m := newModel()
+	stamp := save(m, time.Now())
+	generation := m.prList.generation
+	taken, ok := m.pollPRList()().(prListRefreshed)
+	if !ok || searches != 0 {
+		t.Fatalf("a fetch within the interval was not taken from the cache: %T searches=%d", taken, searches)
+	}
+	u, _ := m.Update(taken)
+	m = u.(Model)
+	page := m.prList.pages[m.prList.activePage]
+	if m.prList.generation != generation || len(page.prs) != 1 || page.prs[0].Number != 7 || m.navigator.Views[m.viewName(m.prList.view)].FetchedAt != stamp {
+		t.Fatalf("taken list: generation %d -> %d page=%+v view=%+v", generation, m.prList.generation, page.prs, m.navigator.Views)
+	}
+	if _, again := m.pollPRList()().(prListRefreshed); again {
+		t.Fatal("a fetch this process already holds was taken again")
+	}
+
+	old := newModel()
+	save(old, time.Now().Add(-2*prListPollInterval))
+	stale, ok := old.pollPRList()().(prListPollStale)
+	if !ok {
+		t.Fatal("a fetch older than the interval was taken")
+	}
+	u, _ = old.Update(stale)
+	if !u.(Model).prList.refreshing {
+		t.Fatal("a stale shared cache did not start a refresh")
+	}
+}

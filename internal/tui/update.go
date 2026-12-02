@@ -54,7 +54,7 @@ func asyncCompletion(msg tea.Msg) bool {
 		remoteRefsLoaded, remoteCommitsLoaded, remoteConflictsLoaded, remoteFilesLoaded,
 		githubMetadataRefreshed, githubConversationRefreshed, publishDone, reviewSubmitted, remoteCommentDone,
 		outboxFlushed,
-		prStatusDone, prActionDone, ciPolled, ciPollTick, prListPollTick, ciCommandDone, localCIEvent, localCIDone, mergeAttestation, diffRendered,
+		prStatusDone, prActionDone, ciPolled, ciPollTick, prListPollTick, prListPollStale, ciCommandDone, localCIEvent, localCIDone, mergeAttestation, diffRendered,
 		richBodiesLoaded, avatarColorsLoaded, listAvatarColorsLoaded, conversationWarmed,
 		localLoaded, localPollTick, localStatePolled, localBranchReloaded, checkoutReloaded, prTargetPrepared, rawDetailLoaded, baseResolved,
 		cacheSaved, navigatorCacheSaved,
@@ -263,7 +263,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen != prListScreen || m.prList.refreshing {
 			return m, schedulePRListPoll()
 		}
-		return m, tea.Batch(schedulePRListPoll(), m.refreshPRList())
+		return m, tea.Batch(schedulePRListPoll(), m.pollPRList())
+	case prListPollStale:
+		if msg.generation != m.prList.generation || msg.key != m.prList.activePage || m.screen != prListScreen || m.prList.refreshing {
+			return m, nil
+		}
+		return m, m.refreshPRList()
 	case ciPolled:
 		next, cmd := m.handleCIPolled(msg)
 		return next, cmd

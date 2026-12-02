@@ -27,6 +27,10 @@ type PRViewCache struct {
 	Numbers    []int  `json:"numbers,omitempty"`
 	TotalCount int    `json:"total_count,omitempty"`
 	FetchedAt  string `json:"fetched_at,omitempty"`
+	// The position after Numbers, so another process can take the view over
+	// and keep paging from it.
+	EndCursor   string `json:"end_cursor,omitempty"`
+	HasNextPage bool   `json:"has_next_page,omitempty"`
 }
 
 // NavigatorCache is repository-wide browse state. Publish conflict state remains

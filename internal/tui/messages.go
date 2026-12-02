@@ -19,6 +19,16 @@ type prListRefreshed struct {
 	appendPage bool
 	page       gh.PRPage
 	err        error
+	// fetchedAt is set when the page is another process's fetch taken from
+	// the shared navigator cache rather than a response from GitHub.
+	fetchedAt string
+}
+
+// prListPollStale reports that the shared cache holds no fetch of the polled
+// view recent enough to take over, so this process asks GitHub itself.
+type prListPollStale struct {
+	generation uint64
+	key        string
 }
 
 type currentBranchPRLoaded struct {
