@@ -122,16 +122,7 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.githubStatus = "GitHub: fetching " + m.viewName(m.prList.view) + " pull requests…"
 			return m, m.startSpinner()
 		}
-		m.prList.generation++
-		if m.prList.pages == nil {
-			m.prList.pages = map[string]prPageState{}
-		}
-		page := m.prList.pages[m.prList.activePage]
-		page.fresh, page.loading = false, false
-		m.prList.pages[m.prList.activePage] = page
-		// Re-check the branch's own PR too: once it leaves the open view,
-		// nothing else would ever tell the list that it closed.
-		return m, tea.Batch(m.requestPRPage(true), fetchCurrentBranchPRState(m.client, m.currentBranch))
+		return m, m.refreshPRList()
 	case key.Matches(msg, m.keys.Down):
 		return m, m.moveCursorBy(1)
 	case key.Matches(msg, m.keys.Up):

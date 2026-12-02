@@ -462,22 +462,24 @@ func (c Client) SearchPRs(query, cursor string) (PRPage, error) {
 // FindChecks polls the CI state. It also carries the pull request state:
 // this call outlives a merge, and the poller needs to know when to stop.
 func (c Client) FindChecks(number int) (PR, error) {
-	const fields = "number,state,isDraft,headRefOid,statusCheckRollup"
+	const fields = "number,state,isDraft,headRefOid,statusCheckRollup,updatedAt,reviewDecision"
 	out, err := c.run("pr", "view", strconv.Itoa(number), "--json", fields)
 	if err != nil {
 		return PR{}, commandError("gh pr view checks", out, err)
 	}
 	var result struct {
-		Number     int       `json:"number"`
-		State      string    `json:"state"`
-		IsDraft    bool      `json:"isDraft"`
-		HeadRefOID string    `json:"headRefOid"`
-		Checks     []PRCheck `json:"statusCheckRollup"`
+		Number         int       `json:"number"`
+		State          string    `json:"state"`
+		IsDraft        bool      `json:"isDraft"`
+		HeadRefOID     string    `json:"headRefOid"`
+		Checks         []PRCheck `json:"statusCheckRollup"`
+		UpdatedAt      string    `json:"updatedAt"`
+		ReviewDecision string    `json:"reviewDecision"`
 	}
 	if err := json.Unmarshal(out, &result); err != nil {
 		return PR{}, fmt.Errorf("decode gh PR checks: %w", err)
 	}
-	return PR{Number: result.Number, State: result.State, IsDraft: result.IsDraft, HeadRefOID: result.HeadRefOID, Checks: result.Checks, PreviewLoaded: true}, nil
+	return PR{Number: result.Number, State: result.State, IsDraft: result.IsDraft, HeadRefOID: result.HeadRefOID, Checks: result.Checks, UpdatedAt: result.UpdatedAt, ReviewDecision: result.ReviewDecision, PreviewLoaded: true}, nil
 }
 
 // FindPreview loads the expensive preview fields for one remote PR.

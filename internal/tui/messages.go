@@ -116,7 +116,13 @@ type githubConversationRefreshed struct {
 	activitiesErr     error
 	reviewsErr        error
 	reviewCommentsErr error
+	// background marks a poll-triggered reload, which must not take over the
+	// status line or end a refresh the user started.
+	background bool
 }
+
+// prListPollTick refreshes the PR list while it is on screen.
+type prListPollTick struct{}
 
 type publishDone struct {
 	// head and cachePath name the target the publish started on.
