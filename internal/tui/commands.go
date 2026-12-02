@@ -246,7 +246,17 @@ func fetchGitHub(client githubClient, head string, number int, generation uint64
 	return tea.Batch(metadata, fetchConversation(client, number, generation))
 }
 
-const localPollInterval = 2 * time.Second
+const (
+	localPollInterval  = 2 * time.Second
+	prListPollInterval = time.Minute
+)
+
+// schedulePRListPoll runs for the whole session: the tick reschedules itself
+// and refreshes only while the list is on screen.
+func schedulePRListPoll() tea.Cmd {
+	cmd, _ := schedulePoll(prListPollInterval, prListPollTick{})
+	return cmd
+}
 
 type pollTimers struct {
 	local context.CancelFunc
@@ -510,6 +520,17 @@ func fetchConversation(client githubClient, number int, generation uint64) tea.C
 	return func() tea.Msg {
 		loaded := client.LoadConversation(number)
 		return githubConversationRefreshed{generation: generation, number: number, comments: loaded.Comments, activities: loaded.Activities, reviews: loaded.Reviews, reviewComments: loaded.ReviewComments, commentsErr: loaded.CommentsErr, activitiesErr: loaded.ActivitiesErr, reviewsErr: loaded.ReviewsErr, reviewCommentsErr: loaded.ReviewCommentsErr}
+	}
+}
+
+// pollConversation reloads the conversation after the CI poll saw the PR's
+// updatedAt move: a comment, review, or label change.
+func pollConversation(client githubClient, number int, generation uint64) tea.Cmd {
+	fetch := fetchConversation(client, number, generation)
+	return func() tea.Msg {
+		msg := fetch().(githubConversationRefreshed)
+		msg.background = true
+		return msg
 	}
 }
 
