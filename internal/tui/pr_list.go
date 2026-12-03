@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,31 +220,60 @@ func (m *Model) requestPRPage(reset bool) tea.Cmd {
 	return tea.Batch(fetchPRList(m.client, m.prList.generation, key, m.prViewSearch(m.prList.view, m.prList.state, m.prList.filterQuery), cursor, appendPage, len(page.prs)), m.startSpinner())
 }
 
-// pollPRList is the minute refresh. Every live-pr process of the repository
-// shares the navigator cache, so when another one fetched this view within
-// the interval its result is taken from the file instead of asking GitHub
-// again. Only the unfiltered view is cached, and a fetch that loaded fewer
-// rows than are on screen is not taken.
-func (m *Model) pollPRList() tea.Cmd {
-	if m.navigatorPath == "" || strings.TrimSpace(m.prList.filterQuery) != "" || m.prList.state != m.standardPRListState(m.prList.view) {
-		return m.refreshPRList()
+// watchNavigator reports the shared navigator cache when its file changed
+// since seen. Every live-pr process of the repository writes that file, so
+// this is how a fetch by another process reaches this one's screen.
+func watchNavigator(path string, seen time.Time) tea.Cmd {
+	if path == "" {
+		return nil
 	}
-	path, name, generation, key := m.navigatorPath, m.viewName(m.prList.view), m.prList.generation, m.prList.activePage
-	have, loaded := m.navigator.Views[name].FetchedAt, len(m.prList.pages[key].prs)
 	return func() tea.Msg {
-		stale := prListPollStale{generation: generation, key: key}
+		info, err := os.Stat(path)
+		if err != nil || info.ModTime().Equal(seen) {
+			return nil
+		}
 		cache, err := gh.LoadNavigatorCache(path)
 		if err != nil {
-			return stale
+			return nil
 		}
-		prs, view, _ := cache.View(name)
-		fetched, err := time.Parse(time.RFC3339, view.FetchedAt)
-		if err != nil || view.FetchedAt <= have || time.Since(fetched) >= prListPollInterval || len(prs) < loaded {
-			return stale
-		}
-		page := gh.PRPage{Repository: cache.Repository, ViewerLogin: cache.ViewerLogin, PRs: prs, TotalCount: view.TotalCount, PageInfo: gh.PageInfo{HasNextPage: view.HasNextPage, EndCursor: view.EndCursor}}
-		return prListRefreshed{generation: generation, key: key, page: page, fetchedAt: view.FetchedAt}
+		return navigatorChanged{modTime: info.ModTime(), cache: cache}
 	}
+}
+
+// handleNavigatorChanged takes over every view the file holds a newer fetch
+// of. The view on screen goes through the same path as a response from
+// GitHub; the other tabs only have their page replaced. A fetch that loaded
+// fewer rows than this process holds is left alone rather than shrinking the
+// list.
+func (m Model) handleNavigatorChanged(msg navigatorChanged) (Model, tea.Cmd) {
+	m.navigatorModTime = msg.modTime
+	if m.prList.pages == nil {
+		m.prList.pages = map[string]prPageState{}
+	}
+	var cmds []tea.Cmd
+	for view := prView(0); int(view) < len(m.views); view++ {
+		name := m.viewName(view)
+		prs, cached, ok := msg.cache.View(name)
+		key := prPageKey(view, m.standardPRListState(view), "")
+		if !ok || cached.FetchedAt <= m.navigator.Views[name].FetchedAt || len(prs) < len(m.prList.pages[key].prs) {
+			continue
+		}
+		taken := gh.PRPage{Repository: msg.cache.Repository, ViewerLogin: msg.cache.ViewerLogin, PRs: prs, TotalCount: cached.TotalCount, PageInfo: gh.PageInfo{HasNextPage: cached.HasNextPage, EndCursor: cached.EndCursor}}
+		if key == m.prList.activePage {
+			var cmd tea.Cmd
+			m, cmd = m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: key, page: taken, fetchedAt: cached.FetchedAt})
+			cmds = append(cmds, cmd)
+			continue
+		}
+		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, prs)
+		if m.navigator.Views == nil {
+			m.navigator.Views = map[string]gh.PRViewCache{}
+		}
+		m.navigator.Views[name] = cached
+		m.prList.pages[key] = prPageState{prs: prs, total: cached.TotalCount, endCursor: cached.EndCursor, hasNext: cached.HasNextPage, loaded: true, fresh: true}
+		cmds = append(cmds, m.sync())
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // refreshPRList refetches the active page, as many rows as are loaded.

@@ -3,6 +3,7 @@ package tui
 
 import (
 	"crypto/sha256"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -24,11 +25,14 @@ type prListRefreshed struct {
 	fetchedAt string
 }
 
-// prListPollStale reports that the shared cache holds no fetch of the polled
-// view recent enough to take over, so this process asks GitHub itself.
-type prListPollStale struct {
-	generation uint64
-	key        string
+// navigatorWatchTick checks the shared navigator cache for a write by another
+// process.
+type navigatorWatchTick struct{}
+
+// navigatorChanged carries the navigator cache as it was last written.
+type navigatorChanged struct {
+	modTime time.Time
+	cache   gh.NavigatorCache
 }
 
 type currentBranchPRLoaded struct {

@@ -131,10 +131,8 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.syncCachedPRState(msg.page.PRs)
 	m.applyPRFilters(selectedNumber)
 	cmds := []tea.Cmd{m.sync(), loadListAvatarColors(m.prList.generation, msg.page.PRs)}
-	if msg.fetchedAt != "" {
-		// The process that fetched the list checked its own branch, not ours.
-		cmds = append(cmds, fetchCurrentBranchPRState(m.client, m.currentBranch))
-	} else if cacheUpdated {
+	// A page taken from the shared cache is already in the file.
+	if cacheUpdated && msg.fetchedAt == "" {
 		cmds = append(cmds, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
 	}
 	m.githubStatus = fmt.Sprintf("GitHub: %d of %d %s pull requests", len(page.prs), page.total, m.viewName(m.prList.view))

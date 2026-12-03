@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -322,6 +323,7 @@ type Model struct {
 	cache                     gh.Cache
 	checkoutCache             gh.Cache // preserves the local target while browsing remote PRs
 	navigator                 gh.NavigatorCache
+	navigatorModTime          time.Time // the navigator file as last seen by watchNavigator
 	navigatorPRIndex          map[int]int
 	navigatorPath             string
 	viewerLogin               string
@@ -794,7 +796,7 @@ func (m Model) Init() tea.Cmd {
 	if m.screen == detailScreen && m.currentBranch != "HEAD" && !m.remote && m.cachePath != "" {
 		cmds = append(cmds, fetchGitHub(m.client, m.detailView.head, m.currentPRNumber(), m.targetGeneration))
 	}
-	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll())
+	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll(), scheduleNavigatorWatch())
 	if m.screen == detailScreen {
 		cmds = append(cmds, m.dispatchRichContent(), m.nextCIPoll())
 	}
