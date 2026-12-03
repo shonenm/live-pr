@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/shonenm/live-pr/v2/internal/atomicfile"
+	"github.com/shonenm/live-pr/v2/internal/filelock"
 )
 
 const CacheVersion = 1
@@ -94,10 +95,33 @@ func LoadCache(path, head string) (Cache, error) {
 	return c, nil
 }
 
-// SaveCache atomically replaces path with c.
+// SaveCache atomically replaces path with c. Every live-pr process of the
+// repository shares this file, so a newer fetch of the same pull request that
+// another process saved in the meantime is kept instead of being overwritten.
 func SaveCache(path string, c Cache) error {
 	c.Version = CacheVersion
-	return saveJSON(path, c)
+	return lockedSave(path, func() any {
+		// ponytail: one FetchedAt covers the whole fetch, so a CI-only update
+		// from the older side is dropped; per-field stamps if that matters.
+		if disk, err := LoadCache(path, c.Head); err == nil && disk.PR != nil && c.PR != nil && disk.PR.Number == c.PR.Number && disk.FetchedAt > c.FetchedAt {
+			c.PR, c.Comments, c.Activities, c.Reviews, c.ReviewComments, c.FetchedAt = disk.PR, disk.Comments, disk.Activities, disk.Reviews, disk.ReviewComments, disk.FetchedAt
+		}
+		return c
+	})
+}
+
+// lockedSave serializes a read-merge-write of path across processes. merge
+// runs under the lock and returns the value to write.
+func lockedSave(path string, merge func() any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	release, err := filelock.Acquire(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = release() }()
+	return saveJSON(path, merge())
 }
 
 func saveJSON(path string, value any) error {

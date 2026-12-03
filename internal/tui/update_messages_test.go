@@ -1522,3 +1522,139 @@ func drain(cmd tea.Cmd) []tea.Msg {
 		return nil
 	}
 }
+
+func TestNavigatorWatchTakesAnotherProcessFetch(t *testing.T) {
+	searches := 0
+	m := testModel()
+	m.client = &fakeGH{searchPRs: func(string, string) (gh.PRPage, error) { searches++; return gh.PRPage{}, nil }}
+	m.screen = prListScreen
+	m.navigatorPath = filepath.Join(t.TempDir(), "github-prs.json")
+	m.applyPRViewState(0)
+	searches = 0
+	active := m.viewName(m.prList.view)
+	other := prView(0)
+	if other == m.prList.view {
+		other = 1
+	}
+	save := func(stamp string, numbers ...int) {
+		cache := gh.NewNavigatorCache()
+		for _, number := range numbers {
+			cache.PRs = append(cache.PRs, gh.PR{Number: number, State: "OPEN"})
+		}
+		cache.SetView(active, cache.PRs, len(cache.PRs), stamp)
+		cache.SetView(m.viewName(other), cache.PRs[:1], 9, stamp)
+		if err := gh.SaveNavigatorCache(m.navigatorPath, cache); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch := func() (navigatorChanged, bool) {
+		msg, ok := watchNavigator(m.navigatorPath, m.navigatorModTime)().(navigatorChanged)
+		return msg, ok
+	}
+
+	save("2026-12-03T00:00:00Z", 7, 8)
+	changed, ok := watch()
+	if !ok {
+		t.Fatal("a write by another process was not noticed")
+	}
+	generation := m.prList.generation
+	u, _ := m.Update(changed)
+	m = u.(Model)
+	page := m.prList.pages[m.prList.activePage]
+	tab := m.prList.pages[prPageKey(other, m.standardPRListState(other), "")]
+	if searches != 0 || m.prList.generation != generation || len(page.prs) != 2 || m.navigator.Views[active].FetchedAt != "2026-12-03T00:00:00Z" || tab.total != 9 || !tab.fresh {
+		t.Fatalf("taken: searches=%d generation %d -> %d page=%+v tab=%+v", searches, generation, m.prList.generation, page.prs, tab)
+	}
+	if _, again := watch(); again {
+		t.Fatal("an unchanged file was reported again")
+	}
+
+	// A fetch that loaded fewer rows than are on screen must not shrink the list.
+	save("2026-12-03T00:01:00Z", 7)
+	changed, _ = watch()
+	u, _ = m.Update(changed)
+	m = u.(Model)
+	if rows := m.prList.pages[m.prList.activePage].prs; len(rows) != 2 {
+		t.Fatalf("a shorter fetch replaced the list: %+v", rows)
+	}
+}
+
+func TestPollLockHolderPollsOnlyViewsOnScreen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-prs.json")
+	searches := 0
+	newModel := func() Model {
+		m := testModel()
+		m.client = &fakeGH{searchPRs: func(query, _ string) (gh.PRPage, error) {
+			searches++
+			return gh.PRPage{PRs: []gh.PR{{Number: 7, State: "OPEN"}}, TotalCount: 1}, nil
+		}}
+		m.navigatorPath, m.poller = path, &pollLock{}
+		t.Cleanup(m.poller.close)
+		return m
+	}
+	holderTick := func(holder Model) Model {
+		u, cmd := holder.Update(prListPollTick{})
+		holder = u.(Model)
+		for _, msg := range drain(cmd) {
+			if polled, ok := msg.(viewPolled); ok {
+				u, cmd = holder.Update(polled)
+				holder = u.(Model)
+				drain(cmd)
+			}
+		}
+		return holder
+	}
+	// With no list on screen anywhere, the holder asks GitHub for nothing.
+	holder := newModel()
+	holder.screen = detailScreen
+	holder = holderTick(holder)
+	if searches != 0 {
+		t.Fatalf("holder searched %d times with no list on screen", searches)
+	}
+
+	// Another process showing a view makes the holder fetch that view only,
+	// even while the holder itself shows a pull request.
+	other := newModel()
+	other.screen = prListScreen
+	other.applyPRViewState(0)
+	u, cmd := other.Update(prListPollTick{})
+	other = u.(Model)
+	drain(cmd)
+	searches = 0
+	holder = holderTick(holder)
+	if searches != 1 {
+		t.Fatalf("holder searched %d times for the one view on screen", searches)
+	}
+
+	changed, ok := watchNavigator(path, other.navigatorModTime)().(navigatorChanged)
+	if !ok {
+		t.Fatal("the holder's fetch did not reach the shared cache")
+	}
+	u, _ = other.Update(changed)
+	other = u.(Model)
+	other.prList.refreshing = false
+	searches = 0
+	generation := other.prList.generation
+	u, cmd = other.Update(prListPollTick{})
+	other = u.(Model)
+	drain(cmd)
+	if searches != 0 || other.prList.generation != generation || len(other.prList.pages[other.prList.activePage].prs) != 1 {
+		t.Fatalf("a process without the lock polled: searches=%d generation %d -> %d", searches, generation, other.prList.generation)
+	}
+
+	// An overdue shared fetch is the safety net for a holder that stopped polling.
+	name := other.viewName(other.prList.view)
+	view := other.navigator.Views[name]
+	view.FetchedAt = time.Now().Add(-3 * prListPollInterval).UTC().Format(time.RFC3339)
+	other.navigator.Views[name] = view
+	u, _ = other.Update(prListPollTick{})
+	if !u.(Model).prList.refreshing {
+		t.Fatal("an overdue view was not refetched by the process showing it")
+	}
+
+	// The lock passes on when its holder ends.
+	holder.close()
+	if !other.poller.hold(path) {
+		t.Fatal("the poll lock was not taken over")
+	}
+}

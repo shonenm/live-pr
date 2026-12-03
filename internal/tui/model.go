@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -322,6 +323,7 @@ type Model struct {
 	cache                     gh.Cache
 	checkoutCache             gh.Cache // preserves the local target while browsing remote PRs
 	navigator                 gh.NavigatorCache
+	navigatorModTime          time.Time // the navigator file as last seen by watchNavigator
 	navigatorPRIndex          map[int]int
 	navigatorPath             string
 	viewerLogin               string
@@ -345,6 +347,7 @@ type Model struct {
 	localGeneration           uint64 // checkout observation is independent of detail requests
 	localPollError            string
 	pollTimers                *pollTimers
+	poller                    *pollLock
 	revisionRelation          git.RevisionRelation
 	revisionAhead             int
 	revisionBehind            int
@@ -471,6 +474,7 @@ func New(version string, opts ...Option) (Model, error) {
 		cacheWrites:     &cacheWrites{},
 		client:          gh.New(),
 		pollTimers:      &pollTimers{},
+		poller:          &pollLock{},
 		checkoutHead:    git.CheckoutPullHead,
 		screen:          prListScreen,
 		version:         version,
@@ -794,7 +798,7 @@ func (m Model) Init() tea.Cmd {
 	if m.screen == detailScreen && m.currentBranch != "HEAD" && !m.remote && m.cachePath != "" {
 		cmds = append(cmds, fetchGitHub(m.client, m.detailView.head, m.currentPRNumber(), m.targetGeneration))
 	}
-	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll())
+	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll(), scheduleNavigatorWatch())
 	if m.screen == detailScreen {
 		cmds = append(cmds, m.dispatchRichContent(), m.nextCIPoll())
 	}
@@ -844,6 +848,7 @@ func (m *Model) cancelPollTimers() {
 
 func (m *Model) close() {
 	m.cancelPollTimers()
+	m.poller.close()
 	if m.diffTerminal != nil {
 		m.diffTerminal.Close()
 	}
@@ -851,6 +856,7 @@ func (m *Model) close() {
 
 func (m *Model) advanceAsyncGenerations(previous Model) {
 	m.cacheWrites = previous.cacheWrites
+	m.poller = previous.poller
 	if previous.pollTimers != nil {
 		if previous.pollTimers.local != nil {
 			previous.pollTimers.local()

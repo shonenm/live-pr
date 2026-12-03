@@ -103,12 +103,19 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 		m.navigator.ViewerLogin = msg.page.ViewerLogin
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	if msg.fetchedAt != "" {
+		now = msg.fetchedAt
+	}
 	cacheUpdated := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
 	if cacheUpdated {
 		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, msg.page.PRs)
-		m.navigator.SetView(m.viewName(m.prList.view), page.prs, page.total, now)
+		name := m.viewName(m.prList.view)
+		m.navigator.SetView(name, page.prs, page.total, now)
+		view := m.navigator.Views[name]
+		view.EndCursor, view.HasNextPage = page.endCursor, page.hasNext
+		m.navigator.Views[name] = view
 		m.navigator.PrunePRs()
-		m.navigator.FetchedAt = now
+		m.navigator.FetchedAt = max(m.navigator.FetchedAt, now)
 	}
 	if m.screen == detailScreen && !m.remote && m.cache.PR == nil {
 		if pr := currentBranchPR(msg.page.PRs, m.currentBranch); pr != nil {
@@ -124,7 +131,8 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.syncCachedPRState(msg.page.PRs)
 	m.applyPRFilters(selectedNumber)
 	cmds := []tea.Cmd{m.sync(), loadListAvatarColors(m.prList.generation, msg.page.PRs)}
-	if cacheUpdated {
+	// A page taken from the shared cache is already in the file.
+	if cacheUpdated && msg.fetchedAt == "" {
 		cmds = append(cmds, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
 	}
 	m.githubStatus = fmt.Sprintf("GitHub: %d of %d %s pull requests", len(page.prs), page.total, m.viewName(m.prList.view))

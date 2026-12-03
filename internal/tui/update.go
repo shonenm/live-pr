@@ -54,7 +54,7 @@ func asyncCompletion(msg tea.Msg) bool {
 		remoteRefsLoaded, remoteCommitsLoaded, remoteConflictsLoaded, remoteFilesLoaded,
 		githubMetadataRefreshed, githubConversationRefreshed, publishDone, reviewSubmitted, remoteCommentDone,
 		outboxFlushed,
-		prStatusDone, prActionDone, ciPolled, ciPollTick, prListPollTick, ciCommandDone, localCIEvent, localCIDone, mergeAttestation, diffRendered,
+		prStatusDone, prActionDone, ciPolled, ciPollTick, prListPollTick, viewPolled, navigatorWatchTick, navigatorChanged, ciCommandDone, localCIEvent, localCIDone, mergeAttestation, diffRendered,
 		richBodiesLoaded, avatarColorsLoaded, listAvatarColorsLoaded, conversationWarmed,
 		localLoaded, localPollTick, localStatePolled, localBranchReloaded, checkoutReloaded, prTargetPrepared, rawDetailLoaded, baseResolved,
 		cacheSaved, navigatorCacheSaved,
@@ -260,10 +260,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case prListPollTick:
-		if m.screen != prListScreen || m.prList.refreshing {
-			return m, schedulePRListPoll()
-		}
-		return m, tea.Batch(schedulePRListPoll(), m.refreshPRList())
+		return m, tea.Batch(schedulePRListPoll(), m.pollPRLists())
+	case viewPolled:
+		next, cmd := m.handleViewPolled(msg)
+		return next, cmd
+	case navigatorWatchTick:
+		return m, tea.Batch(scheduleNavigatorWatch(), watchNavigator(m.navigatorPath, m.navigatorModTime))
+	case navigatorChanged:
+		next, cmd := m.handleNavigatorChanged(msg)
+		return next, cmd
 	case ciPolled:
 		next, cmd := m.handleCIPolled(msg)
 		return next, cmd
