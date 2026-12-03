@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -318,30 +319,61 @@ func (p *pollLock) close() {
 	}
 }
 
+// watchMarker is the file a process keeps touching while it shows a view, so
+// the poll-lock holder fetches only the views some process has on screen.
+func watchMarker(navigatorPath, name string) string {
+	return filepath.Join(filepath.Dir(navigatorPath), "watching", hex.EncodeToString([]byte(name)))
+}
+
+// markWatching touches the view's marker. A process that stops showing the
+// view, or dies, simply stops touching it.
+// ponytail: touched on the minute tick, so a tab opened just now is polled
+// by the holder from its second minute; opening it fetches it once anyway.
+func markWatching(navigatorPath, name string) tea.Cmd {
+	return func() tea.Msg {
+		path := watchMarker(navigatorPath, name)
+		if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		}
+		return nil
+	}
+}
+
+func watched(navigatorPath, name string) bool {
+	info, err := os.Stat(watchMarker(navigatorPath, name))
+	return err == nil && time.Since(info.ModTime()) < 2*prListPollInterval
+}
+
 // pollPRLists is the minute tick. The process holding the poll lock fetches
-// every view on any screen, because the others show what it writes (see
-// watchNavigator). The others ask GitHub only for what is theirs alone: the
-// state of their own branch's PR, a filtered list, and a view whose shared
-// fetch is overdue.
+// the views that other processes show, on any screen, because they show what
+// it writes (see watchNavigator); with no list on screen anywhere it fetches
+// nothing. The others ask GitHub only for what is theirs alone: the state of
+// their own branch's PR, a filtered list, and a view whose shared fetch is
+// overdue.
 func (m *Model) pollPRLists() tea.Cmd {
 	onList := m.screen == prListScreen && !m.prList.refreshing
 	shared := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
 	if !m.poller.hold(m.navigatorPath) {
+		var mark tea.Cmd
+		if m.screen == prListScreen && shared {
+			mark = markWatching(m.navigatorPath, m.viewName(m.prList.view))
+		}
 		if !onList {
-			return nil
+			return mark
 		}
 		fetched, err := time.Parse(time.RFC3339, m.navigator.Views[m.viewName(m.prList.view)].FetchedAt)
 		if shared && err == nil && time.Since(fetched) < 2*prListPollInterval {
-			return fetchCurrentBranchPRState(m.client, m.currentBranch)
+			return tea.Batch(mark, fetchCurrentBranchPRState(m.client, m.currentBranch))
 		}
-		return m.refreshPRList()
+		return tea.Batch(mark, m.refreshPRList())
 	}
 	var cmds []tea.Cmd
 	if onList {
 		cmds = append(cmds, m.refreshPRList())
 	}
 	for view := prView(0); int(view) < len(m.views); view++ {
-		if m.screen == prListScreen && shared && view == m.prList.view {
+		if (m.screen == prListScreen && shared && view == m.prList.view) || !watched(m.navigatorPath, m.viewName(view)) {
 			continue
 		}
 		state := m.standardPRListState(view)

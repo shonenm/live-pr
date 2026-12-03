@@ -1579,7 +1579,7 @@ func TestNavigatorWatchTakesAnotherProcessFetch(t *testing.T) {
 	}
 }
 
-func TestOnlyThePollLockHolderPollsEveryView(t *testing.T) {
+func TestPollLockHolderPollsOnlyViewsOnScreen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "github-prs.json")
 	searches := 0
 	newModel := func() Model {
@@ -1592,28 +1592,43 @@ func TestOnlyThePollLockHolderPollsEveryView(t *testing.T) {
 		t.Cleanup(m.poller.close)
 		return m
 	}
-	// The holder polls every view even while it shows a pull request.
+	holderTick := func(holder Model) Model {
+		u, cmd := holder.Update(prListPollTick{})
+		holder = u.(Model)
+		for _, msg := range drain(cmd) {
+			if polled, ok := msg.(viewPolled); ok {
+				u, cmd = holder.Update(polled)
+				holder = u.(Model)
+				drain(cmd)
+			}
+		}
+		return holder
+	}
+	// With no list on screen anywhere, the holder asks GitHub for nothing.
 	holder := newModel()
 	holder.screen = detailScreen
-	u, cmd := holder.Update(prListPollTick{})
-	holder = u.(Model)
-	for _, msg := range drain(cmd) {
-		if polled, ok := msg.(viewPolled); ok {
-			u, cmd = holder.Update(polled)
-			holder = u.(Model)
-			drain(cmd)
-		}
-	}
-	if searches != len(holder.views) {
-		t.Fatalf("holder searched %d times for %d views", searches, len(holder.views))
+	holder = holderTick(holder)
+	if searches != 0 {
+		t.Fatalf("holder searched %d times with no list on screen", searches)
 	}
 
+	// Another process showing a view makes the holder fetch that view only,
+	// even while the holder itself shows a pull request.
 	other := newModel()
 	other.screen = prListScreen
 	other.applyPRViewState(0)
+	u, cmd := other.Update(prListPollTick{})
+	other = u.(Model)
+	drain(cmd)
+	searches = 0
+	holder = holderTick(holder)
+	if searches != 1 {
+		t.Fatalf("holder searched %d times for the one view on screen", searches)
+	}
+
 	changed, ok := watchNavigator(path, other.navigatorModTime)().(navigatorChanged)
 	if !ok {
-		t.Fatal("the holder's fetches did not reach the shared cache")
+		t.Fatal("the holder's fetch did not reach the shared cache")
 	}
 	u, _ = other.Update(changed)
 	other = u.(Model)
