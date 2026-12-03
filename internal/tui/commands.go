@@ -247,9 +247,16 @@ func fetchGitHub(client githubClient, head string, number int, generation uint64
 }
 
 const (
-	localPollInterval  = 2 * time.Second
-	prListPollInterval = time.Minute
+	localPollInterval      = 2 * time.Second
+	prListPollInterval     = time.Minute
+	navigatorWatchInterval = 2 * time.Second
 )
+
+// scheduleNavigatorWatch runs for the whole session, like the PR list poll.
+func scheduleNavigatorWatch() tea.Cmd {
+	cmd, _ := schedulePoll(navigatorWatchInterval, navigatorWatchTick{})
+	return cmd
+}
 
 // schedulePRListPoll runs for the whole session: the tick reschedules itself
 // and refreshes only while the list is on screen.

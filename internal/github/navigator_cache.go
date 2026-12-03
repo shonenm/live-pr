@@ -27,6 +27,10 @@ type PRViewCache struct {
 	Numbers    []int  `json:"numbers,omitempty"`
 	TotalCount int    `json:"total_count,omitempty"`
 	FetchedAt  string `json:"fetched_at,omitempty"`
+	// The position after Numbers, so another process can take the view over
+	// and keep paging from it.
+	EndCursor   string `json:"end_cursor,omitempty"`
+	HasNextPage bool   `json:"has_next_page,omitempty"`
 }
 
 // NavigatorCache is repository-wide browse state. Publish conflict state remains
@@ -196,5 +200,69 @@ func SaveNavigatorCache(path string, c NavigatorCache) error {
 		defer done()
 	}
 	c.Version = CacheVersion
-	return saveJSON(path, c)
+	return lockedSave(path, func() any {
+		if disk, err := LoadNavigatorCache(path); err == nil {
+			// The caller's maps and PR slice may still be in use.
+			c = c.Clone()
+			c.merge(disk)
+		}
+		return c
+	})
+}
+
+// merge folds in what another process saved since c was loaded. Views and
+// snapshots keep the newer fetch per key, and a pull request keeps the row
+// GitHub updated last. Rows only disk has are taken when a merged view lists
+// them, so rows no view refers to do not accumulate.
+func (c *NavigatorCache) merge(disk NavigatorCache) {
+	if c.Repository != "" && disk.Repository != "" && c.Repository != disk.Repository {
+		return
+	}
+	if c.Views == nil {
+		c.Views = map[string]PRViewCache{}
+	}
+	if c.Snapshots == nil {
+		c.Snapshots = map[string]PRSnapshot{}
+	}
+	if c.FetchedStates == nil {
+		c.FetchedStates = map[string]bool{}
+	}
+	wanted := map[int]bool{}
+	for name, view := range disk.Views {
+		if ours, ok := c.Views[name]; ok && ours.FetchedAt >= view.FetchedAt {
+			continue
+		}
+		c.Views[name] = view
+		for _, number := range view.Numbers {
+			wanted[number] = true
+		}
+	}
+	for key, snapshot := range disk.Snapshots {
+		if ours, ok := c.Snapshots[key]; !ok || ours.FetchedAt < snapshot.FetchedAt {
+			c.Snapshots[key] = snapshot
+		}
+	}
+	c.trimSnapshots()
+	index := make(map[int]int, len(c.PRs))
+	for i, pr := range c.PRs {
+		index[pr.Number] = i
+	}
+	for _, pr := range disk.PRs {
+		if i, ok := index[pr.Number]; ok {
+			// ponytail: check runs do not bump updatedAt, so a tie keeps ours.
+			if pr.UpdatedAt > c.PRs[i].UpdatedAt {
+				c.PRs[i] = pr
+			}
+		} else if wanted[pr.Number] {
+			c.PRs = append(c.PRs, pr)
+		}
+	}
+	for state, fetched := range disk.FetchedStates {
+		if fetched {
+			c.FetchedStates[state] = true
+		}
+	}
+	if disk.FetchedAt > c.FetchedAt {
+		c.FetchedAt = disk.FetchedAt
+	}
 }

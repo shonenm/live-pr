@@ -168,3 +168,21 @@ func TestLoadCacheRejectsMalformedData(t *testing.T) {
 		t.Fatal("expected malformed cache error")
 	}
 }
+
+func TestSaveCacheKeepsNewerFetchOfSamePR(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github.json")
+	newer := NewCache("feature")
+	newer.PR, newer.Comments, newer.FetchedAt = &PR{Number: 1, Title: "fresh"}, []Comment{{Body: "new"}}, "2026-12-02T00:00:00Z"
+	if err := SaveCache(path, newer); err != nil {
+		t.Fatal(err)
+	}
+	older := NewCache("feature")
+	older.PR, older.FetchedAt, older.ExplicitCheckout = &PR{Number: 1, Title: "stale"}, "2026-12-01T00:00:00Z", true
+	if err := SaveCache(path, older); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadCache(path, "feature")
+	if err != nil || got.PR.Title != "fresh" || len(got.Comments) != 1 || !got.ExplicitCheckout {
+		t.Fatalf("newer fetch was overwritten: %+v, %v", got, err)
+	}
+}
