@@ -788,7 +788,7 @@ func (m Model) Init() tea.Cmd {
 	if m.screen == detailScreen && m.currentBranch != "HEAD" && !m.remote && m.cachePath != "" {
 		cmds = append(cmds, fetchGitHub(m.client, m.detailView.head, m.currentPRNumber(), m.targetGeneration))
 	}
-	cmds = append(cmds, m.nextLocalPoll())
+	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll())
 	if m.screen == detailScreen {
 		cmds = append(cmds, m.dispatchRichContent(), m.nextCIPoll())
 	}

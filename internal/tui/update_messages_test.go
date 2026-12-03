@@ -1438,3 +1438,87 @@ func TestStalePRPreviewResultClearsLoadingTicket(t *testing.T) {
 		t.Fatal("stale preview result was applied")
 	}
 }
+
+func TestCIPollReloadsConversationWhenPRUpdated(t *testing.T) {
+	m := testModel()
+	m.screen, m.targetGeneration = detailScreen, 4
+	m.localHeadOID, m.revisionRelation = "head", git.RevisionSynced
+	checks := []gh.PRCheck{{Status: "COMPLETED", Conclusion: "SUCCESS"}}
+	m.cache.PR = &gh.PR{Number: 12, HeadRefOID: "head", State: "OPEN", UpdatedAt: "t1", PreviewLoaded: true, Checks: checks, CheckRollupState: "SUCCESS"}
+	loads := 0
+	m.client = &fakeGH{loadConversation: func(int) gh.ConversationDetail {
+		loads++
+		return gh.ConversationDetail{Comments: []gh.Comment{{Body: "new comment"}}}
+	}}
+
+	same := gh.PR{Number: 12, HeadRefOID: "head", State: "OPEN", UpdatedAt: "t1", PreviewLoaded: true, Checks: checks}
+	u, cmd := m.Update(ciPolled{generation: 4, pr: same})
+	m = u.(Model)
+	drain(cmd)
+	if loads != 0 {
+		t.Fatalf("an unchanged PR reloaded the conversation %d times", loads)
+	}
+
+	m.githubStatus = "GitHub: PR head changed · refresh required"
+	updated := same
+	updated.UpdatedAt, updated.ReviewDecision = "t2", "APPROVED"
+	u, cmd = m.Update(ciPolled{generation: 4, pr: updated})
+	m = u.(Model)
+	for _, msg := range drain(cmd) {
+		if reload, ok := msg.(githubConversationRefreshed); ok {
+			u, _ = m.Update(reload)
+			m = u.(Model)
+		}
+	}
+	if loads != 1 || len(m.cache.Comments) != 1 || m.cache.PR.ReviewDecision != "APPROVED" {
+		t.Fatalf("updated PR: loads=%d comments=%d decision=%q", loads, len(m.cache.Comments), m.cache.PR.ReviewDecision)
+	}
+	if m.githubStatus != "GitHub: PR head changed · refresh required" {
+		t.Fatalf("a background reload replaced the status: %q", m.githubStatus)
+	}
+}
+
+func TestPRListPollRefreshesOnlyOnListScreen(t *testing.T) {
+	m := testModel()
+	m.screen = detailScreen
+	generation := m.prList.generation
+	u, cmd := m.Update(prListPollTick{})
+	m = u.(Model)
+	if cmd == nil || m.prList.generation != generation {
+		t.Fatalf("detail screen tick: rescheduled=%v generation %d -> %d", cmd != nil, generation, m.prList.generation)
+	}
+	m.screen = prListScreen
+	u, _ = m.Update(prListPollTick{})
+	m = u.(Model)
+	if m.prList.generation == generation || !m.prList.refreshing {
+		t.Fatal("list screen tick did not refresh the list")
+	}
+	refreshing := m.prList.generation
+	u, _ = m.Update(prListPollTick{})
+	if u.(Model).prList.generation != refreshing {
+		t.Fatal("a tick during a refresh started another one")
+	}
+}
+
+// drain runs cmd and every command it batches, collecting their messages.
+// Commands still blocked after a short wait (poll timers) are skipped.
+func drain(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case msg := <-done:
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			var msgs []tea.Msg
+			for _, c := range batch {
+				msgs = append(msgs, drain(c)...)
+			}
+			return msgs
+		}
+		return []tea.Msg{msg}
+	case <-time.After(100 * time.Millisecond):
+		return nil
+	}
+}

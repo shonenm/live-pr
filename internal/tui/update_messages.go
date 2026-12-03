@@ -697,13 +697,21 @@ func (m Model) handleCIPolled(msg ciPolled) (Model, tea.Cmd) {
 		return m, m.nextCIPoll()
 	}
 	m.ciPollFailures = 0
+	// updatedAt moves on comments, reviews, and pushes but not on checks, so
+	// it decides whether the conversation needs a reload.
+	var conversation tea.Cmd
+	if msg.pr.UpdatedAt != "" && msg.pr.UpdatedAt != m.cache.PR.UpdatedAt {
+		m.cache.PR.UpdatedAt = msg.pr.UpdatedAt
+		m.cache.PR.ReviewDecision = msg.pr.ReviewDecision
+		conversation = pollConversation(m.client, msg.pr.Number, msg.generation)
+	}
 	if msg.pr.HeadRefOID != m.cache.PR.HeadRefOID {
 		// Record the new publication boundary, but keep the selected review
 		// range untouched until r. LIVE still needs background status updates.
 		m.cache.PR.HeadRefOID = msg.pr.HeadRefOID
 		m.revisionRelation, m.revisionAhead, m.revisionBehind = git.RevisionUnknown, 0, 0
 		m.githubStatus = "GitHub: PR head changed · refresh required"
-		return m, tea.Batch(m.saveCacheCmd(m.cachePath, m.cache), m.sync(), m.nextCIPoll())
+		return m, tea.Batch(m.saveCacheCmd(m.cachePath, m.cache), m.sync(), m.nextCIPoll(), conversation)
 	}
 	rollup := checkRollupState(msg.pr.Checks)
 	// A result identical to the cache skips the invalidation, row rebuild,
@@ -719,7 +727,7 @@ func (m Model) handleCIPolled(msg ciPolled) (Model, tea.Cmd) {
 			return c.OID == msg.pr.HeadRefOID && c.CheckRollupState != rollup
 		})
 	if unchanged {
-		return m, m.nextCIPoll()
+		return m, tea.Batch(m.nextCIPoll(), conversation)
 	}
 	// The poll reads the pull request itself, so its state is authoritative:
 	// without taking it, upserting the cached copy below would push a stale
@@ -747,7 +755,7 @@ func (m Model) handleCIPolled(msg ciPolled) (Model, tea.Cmd) {
 	m.githubStatus = "GitHub: CI updated now"
 	m.layout()
 	cmd := m.sync()
-	return m, tea.Batch(cmd, m.nextCIPoll(), m.saveCacheCmd(m.cachePath, m.cache))
+	return m, tea.Batch(cmd, m.nextCIPoll(), m.saveCacheCmd(m.cachePath, m.cache), conversation)
 }
 
 func (m Model) applyLocalGitMetadata(pr gh.PR) gh.PR {
@@ -857,7 +865,7 @@ func (m Model) handleGitHubConversationRefreshed(msg githubConversationRefreshed
 	if msg.generation != m.targetGeneration {
 		return m, nil
 	}
-	if m.remoteSectionsPending == 0 {
+	if !msg.background && m.remoteSectionsPending == 0 {
 		m.refreshing = false
 	}
 	if errors.Is(msg.err, gh.ErrPRNotFound) {
@@ -869,7 +877,9 @@ func (m Model) handleGitHubConversationRefreshed(msg githubConversationRefreshed
 		return m, m.sync()
 	}
 	if msg.err != nil {
-		m.githubStatus = offlineStatus(msg.err, "showing cached conversation", m.cache.FetchedAt)
+		if !msg.background {
+			m.githubStatus = offlineStatus(msg.err, "showing cached conversation", m.cache.FetchedAt)
+		}
 		return m, m.sync()
 	}
 	if m.cache.PR == nil || m.cache.PR.Number != msg.number {
@@ -897,9 +907,11 @@ func (m Model) handleGitHubConversationRefreshed(msg githubConversationRefreshed
 		stale = append(stale, "reviews")
 	}
 	m.cache.FetchedAt = time.Now().UTC().Format(time.RFC3339)
-	m.githubStatus = "GitHub: conversation updated"
-	if len(stale) > 0 {
-		m.githubStatus += " · " + strings.Join(stale, "/") + " stale"
+	if !msg.background {
+		m.githubStatus = "GitHub: conversation updated"
+		if len(stale) > 0 {
+			m.githubStatus += " · " + strings.Join(stale, "/") + " stale"
+		}
 	}
 	m.refreshReviewDraft()
 	m.refreshOutbox()
