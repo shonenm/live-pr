@@ -3,6 +3,7 @@ package tui
 
 import (
 	"crypto/sha256"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -19,6 +20,27 @@ type prListRefreshed struct {
 	appendPage bool
 	page       gh.PRPage
 	err        error
+	// fetchedAt is set when the page is another process's fetch taken from
+	// the shared navigator cache rather than a response from GitHub.
+	fetchedAt string
+}
+
+// viewPolled is a view the poll-lock holder fetched for the shared cache.
+type viewPolled struct {
+	view prView
+	name string
+	page gh.PRPage
+	err  error
+}
+
+// navigatorWatchTick checks the shared navigator cache for a write by another
+// process.
+type navigatorWatchTick struct{}
+
+// navigatorChanged carries the navigator cache as it was last written.
+type navigatorChanged struct {
+	modTime time.Time
+	cache   gh.NavigatorCache
 }
 
 type currentBranchPRLoaded struct {
