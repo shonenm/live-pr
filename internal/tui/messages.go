@@ -143,8 +143,10 @@ type githubConversationRefreshed struct {
 	background bool
 }
 
-// prListPollTick refreshes the PR list while it is on screen.
-type prListPollTick struct{}
+// prListPollTick refreshes the PR list while it is on screen. seq names the
+// wait it ends: a reload by hand starts a new wait, and the tick of the one it
+// replaced is dropped.
+type prListPollTick struct{ seq int }
 
 type publishDone struct {
 	// head and cachePath name the target the publish started on.
