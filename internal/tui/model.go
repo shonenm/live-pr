@@ -347,6 +347,7 @@ type Model struct {
 	localGeneration           uint64 // checkout observation is independent of detail requests
 	localPollError            string
 	pollTimers                *pollTimers
+	poller                    *pollLock
 	revisionRelation          git.RevisionRelation
 	revisionAhead             int
 	revisionBehind            int
@@ -473,6 +474,7 @@ func New(version string, opts ...Option) (Model, error) {
 		cacheWrites:     &cacheWrites{},
 		client:          gh.New(),
 		pollTimers:      &pollTimers{},
+		poller:          &pollLock{},
 		checkoutHead:    git.CheckoutPullHead,
 		screen:          prListScreen,
 		version:         version,
@@ -846,6 +848,7 @@ func (m *Model) cancelPollTimers() {
 
 func (m *Model) close() {
 	m.cancelPollTimers()
+	m.poller.close()
 	if m.diffTerminal != nil {
 		m.diffTerminal.Close()
 	}
@@ -853,6 +856,7 @@ func (m *Model) close() {
 
 func (m *Model) advanceAsyncGenerations(previous Model) {
 	m.cacheWrites = previous.cacheWrites
+	m.poller = previous.poller
 	if previous.pollTimers != nil {
 		if previous.pollTimers.local != nil {
 			previous.pollTimers.local()

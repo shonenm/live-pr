@@ -1578,3 +1578,68 @@ func TestNavigatorWatchTakesAnotherProcessFetch(t *testing.T) {
 		t.Fatalf("a shorter fetch replaced the list: %+v", rows)
 	}
 }
+
+func TestOnlyThePollLockHolderPollsEveryView(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-prs.json")
+	searches := 0
+	newModel := func() Model {
+		m := testModel()
+		m.client = &fakeGH{searchPRs: func(query, _ string) (gh.PRPage, error) {
+			searches++
+			return gh.PRPage{PRs: []gh.PR{{Number: 7, State: "OPEN"}}, TotalCount: 1}, nil
+		}}
+		m.navigatorPath, m.poller = path, &pollLock{}
+		t.Cleanup(m.poller.close)
+		return m
+	}
+	// The holder polls every view even while it shows a pull request.
+	holder := newModel()
+	holder.screen = detailScreen
+	u, cmd := holder.Update(prListPollTick{})
+	holder = u.(Model)
+	for _, msg := range drain(cmd) {
+		if polled, ok := msg.(viewPolled); ok {
+			u, cmd = holder.Update(polled)
+			holder = u.(Model)
+			drain(cmd)
+		}
+	}
+	if searches != len(holder.views) {
+		t.Fatalf("holder searched %d times for %d views", searches, len(holder.views))
+	}
+
+	other := newModel()
+	other.screen = prListScreen
+	other.applyPRViewState(0)
+	changed, ok := watchNavigator(path, other.navigatorModTime)().(navigatorChanged)
+	if !ok {
+		t.Fatal("the holder's fetches did not reach the shared cache")
+	}
+	u, _ = other.Update(changed)
+	other = u.(Model)
+	other.prList.refreshing = false
+	searches = 0
+	generation := other.prList.generation
+	u, cmd = other.Update(prListPollTick{})
+	other = u.(Model)
+	drain(cmd)
+	if searches != 0 || other.prList.generation != generation || len(other.prList.pages[other.prList.activePage].prs) != 1 {
+		t.Fatalf("a process without the lock polled: searches=%d generation %d -> %d", searches, generation, other.prList.generation)
+	}
+
+	// An overdue shared fetch is the safety net for a holder that stopped polling.
+	name := other.viewName(other.prList.view)
+	view := other.navigator.Views[name]
+	view.FetchedAt = time.Now().Add(-3 * prListPollInterval).UTC().Format(time.RFC3339)
+	other.navigator.Views[name] = view
+	u, _ = other.Update(prListPollTick{})
+	if !u.(Model).prList.refreshing {
+		t.Fatal("an overdue view was not refetched by the process showing it")
+	}
+
+	// The lock passes on when its holder ends.
+	holder.close()
+	if !other.poller.hold(path) {
+		t.Fatal("the poll lock was not taken over")
+	}
+}

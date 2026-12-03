@@ -25,6 +25,14 @@ type prListRefreshed struct {
 	fetchedAt string
 }
 
+// viewPolled is a view the poll-lock holder fetched for the shared cache.
+type viewPolled struct {
+	view prView
+	name string
+	page gh.PRPage
+	err  error
+}
+
 // navigatorWatchTick checks the shared navigator cache for a write by another
 // process.
 type navigatorWatchTick struct{}

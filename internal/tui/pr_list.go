@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/shonenm/live-pr/v2/internal/config"
+	"github.com/shonenm/live-pr/v2/internal/filelock"
 	gh "github.com/shonenm/live-pr/v2/internal/github"
 	md "github.com/shonenm/live-pr/v2/internal/markdown"
 	"github.com/shonenm/live-pr/v2/internal/prfilter"
@@ -241,15 +243,10 @@ func watchNavigator(path string, seen time.Time) tea.Cmd {
 }
 
 // handleNavigatorChanged takes over every view the file holds a newer fetch
-// of. The view on screen goes through the same path as a response from
-// GitHub; the other tabs only have their page replaced. A fetch that loaded
-// fewer rows than this process holds is left alone rather than shrinking the
-// list.
+// of. A fetch that loaded fewer rows than this process holds is left alone
+// rather than shrinking the list.
 func (m Model) handleNavigatorChanged(msg navigatorChanged) (Model, tea.Cmd) {
 	m.navigatorModTime = msg.modTime
-	if m.prList.pages == nil {
-		m.prList.pages = map[string]prPageState{}
-	}
 	var cmds []tea.Cmd
 	for view := prView(0); int(view) < len(m.views); view++ {
 		name := m.viewName(view)
@@ -259,21 +256,117 @@ func (m Model) handleNavigatorChanged(msg navigatorChanged) (Model, tea.Cmd) {
 			continue
 		}
 		taken := gh.PRPage{Repository: msg.cache.Repository, ViewerLogin: msg.cache.ViewerLogin, PRs: prs, TotalCount: cached.TotalCount, PageInfo: gh.PageInfo{HasNextPage: cached.HasNextPage, EndCursor: cached.EndCursor}}
-		if key == m.prList.activePage {
-			var cmd tea.Cmd
-			m, cmd = m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: key, page: taken, fetchedAt: cached.FetchedAt})
-			cmds = append(cmds, cmd)
-			continue
-		}
-		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, prs)
-		if m.navigator.Views == nil {
-			m.navigator.Views = map[string]gh.PRViewCache{}
-		}
-		m.navigator.Views[name] = cached
-		m.prList.pages[key] = prPageState{prs: prs, total: cached.TotalCount, endCursor: cached.EndCursor, hasNext: cached.HasNextPage, loaded: true, fresh: true}
-		cmds = append(cmds, m.sync())
+		var cmd tea.Cmd
+		m, cmd = m.takeView(view, taken, cached.FetchedAt)
+		cmds = append(cmds, cmd)
 	}
 	return m, tea.Batch(cmds...)
+}
+
+// takeView puts a fetch of a view's unfiltered page into the navigator and
+// the list without touching the file. The view on screen goes through the
+// same path as a response to its own request; any other tab only has its
+// page replaced.
+func (m Model) takeView(view prView, page gh.PRPage, fetchedAt string) (Model, tea.Cmd) {
+	key := prPageKey(view, m.standardPRListState(view), "")
+	if key == m.prList.activePage {
+		return m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: key, page: page, fetchedAt: fetchedAt})
+	}
+	if m.prList.pages == nil {
+		m.prList.pages = map[string]prPageState{}
+	}
+	name := m.viewName(view)
+	m.navigator.PRs = appendUniquePRs(m.navigator.PRs, page.PRs)
+	m.navigator.SetView(name, page.PRs, page.TotalCount, fetchedAt)
+	cached := m.navigator.Views[name]
+	cached.EndCursor, cached.HasNextPage = page.PageInfo.EndCursor, page.PageInfo.HasNextPage
+	m.navigator.Views[name] = cached
+	m.navigator.PrunePRs()
+	m.prList.pages[key] = prPageState{prs: page.PRs, total: page.TotalCount, endCursor: cached.EndCursor, hasNext: cached.HasNextPage, loaded: true, fresh: true}
+	return m, m.sync()
+}
+
+// pollLock is this process's claim on being the one live-pr process that
+// polls GitHub for the repository. The claim lasts until the process ends,
+// and whichever process asks next takes it over.
+type pollLock struct{ release func() error }
+
+func (p *pollLock) hold(navigatorPath string) bool {
+	if p == nil || navigatorPath == "" || p.release != nil {
+		return true
+	}
+	dir := filepath.Dir(navigatorPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return true
+	}
+	// A lock that cannot be used at all leaves every process polling for
+	// itself, which is what they did before there was one.
+	release, held, err := filelock.TryAcquire(filepath.Join(dir, "poll"))
+	if err != nil {
+		return true
+	}
+	if held {
+		p.release = release
+	}
+	return held
+}
+
+func (p *pollLock) close() {
+	if p != nil && p.release != nil {
+		_ = p.release()
+		p.release = nil
+	}
+}
+
+// pollPRLists is the minute tick. The process holding the poll lock fetches
+// every view on any screen, because the others show what it writes (see
+// watchNavigator). The others ask GitHub only for what is theirs alone: the
+// state of their own branch's PR, a filtered list, and a view whose shared
+// fetch is overdue.
+func (m *Model) pollPRLists() tea.Cmd {
+	onList := m.screen == prListScreen && !m.prList.refreshing
+	shared := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
+	if !m.poller.hold(m.navigatorPath) {
+		if !onList {
+			return nil
+		}
+		fetched, err := time.Parse(time.RFC3339, m.navigator.Views[m.viewName(m.prList.view)].FetchedAt)
+		if shared && err == nil && time.Since(fetched) < 2*prListPollInterval {
+			return fetchCurrentBranchPRState(m.client, m.currentBranch)
+		}
+		return m.refreshPRList()
+	}
+	var cmds []tea.Cmd
+	if onList {
+		cmds = append(cmds, m.refreshPRList())
+	}
+	for view := prView(0); int(view) < len(m.views); view++ {
+		if m.screen == prListScreen && shared && view == m.prList.view {
+			continue
+		}
+		state := m.standardPRListState(view)
+		cmds = append(cmds, pollView(m.client, view, m.viewName(view), m.prViewSearch(view, state, ""), len(m.prList.pages[prPageKey(view, state, "")].prs)))
+	}
+	return tea.Batch(cmds...)
+}
+
+// pollView fetches a view for the shared cache, apart from any request the
+// list screen has in flight.
+func pollView(client githubClient, view prView, name, query string, minCount int) tea.Cmd {
+	fetch := fetchPRList(client, 0, "", query, "", false, minCount)
+	return func() tea.Msg {
+		fetched := fetch().(prListRefreshed)
+		return viewPolled{view: view, name: name, page: fetched.page, err: fetched.err}
+	}
+}
+
+func (m Model) handleViewPolled(msg viewPolled) (Model, tea.Cmd) {
+	// The views may have been edited while the fetch was in flight.
+	if msg.err != nil || int(msg.view) >= len(m.views) || m.viewName(msg.view) != msg.name {
+		return m, nil
+	}
+	m, cmd := m.takeView(msg.view, msg.page, time.Now().UTC().Format(time.RFC3339))
+	return m, tea.Batch(cmd, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
 }
 
 // refreshPRList refetches the active page, as many rows as are loaded.
