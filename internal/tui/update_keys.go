@@ -122,7 +122,9 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			m.githubStatus = "GitHub: fetching " + m.viewName(m.prList.view) + " pull requests…"
 			return m, m.startSpinner()
 		}
-		return m, m.refreshPRList()
+		// The next automatic fetch comes a full interval after this one.
+		m.prListPollSeq++
+		return m, tea.Batch(m.refreshPRList(), schedulePRListPoll(m.prListPollSeq))
 	case key.Matches(msg, m.keys.Down):
 		return m, m.moveCursorBy(1)
 	case key.Matches(msg, m.keys.Up):
