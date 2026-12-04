@@ -268,7 +268,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		next, cmd := m.handleViewPolled(msg)
 		return next, cmd
 	case navigatorWatchTick:
-		return m, tea.Batch(scheduleNavigatorWatch(), watchNavigator(m.navigatorPath, m.navigatorModTime))
+		if msg.seq != m.navigatorWatchSeq {
+			return m, nil
+		}
+		return m, tea.Batch(scheduleNavigatorWatch(m.navigatorWatchSeq), watchNavigator(m.navigatorPath, m.navigatorModTime))
 	case navigatorChanged:
 		next, cmd := m.handleNavigatorChanged(msg)
 		return next, cmd
