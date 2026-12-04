@@ -43,3 +43,31 @@ func TestReloadKeyRestartsThePollWait(t *testing.T) {
 		t.Fatal("the tick scheduled by r did not poll")
 	}
 }
+
+// A rebuilt Model runs Init again, which starts both session timers. The ones
+// the replaced Model started kept running, so every checkout added a fetch a
+// minute and a file check every two seconds.
+func TestRebuiltModelDropsTheTimersOfTheOneItReplaced(t *testing.T) {
+	old := testModel()
+	old.screen = prListScreen
+	old.applyPRViewState(0)
+	next := testModel()
+	next.screen = prListScreen
+	next.applyPRViewState(0)
+	next.advanceAsyncGenerations(old)
+	next.prList.refreshing = false
+	generation := next.prList.generation
+	u, cmd := next.Update(prListPollTick{seq: old.prListPollSeq})
+	if cmd != nil || u.(Model).prList.generation != generation {
+		t.Fatal("the replaced Model's list tick still polled")
+	}
+	if _, cmd = next.Update(navigatorWatchTick{seq: old.navigatorWatchSeq}); cmd != nil {
+		t.Fatal("the replaced Model's watch tick rescheduled itself")
+	}
+	if _, cmd = next.Update(navigatorWatchTick{seq: next.navigatorWatchSeq}); cmd == nil {
+		t.Fatal("the rebuilt Model's watch tick did not reschedule")
+	}
+	if _, cmd = next.Update(prListPollTick{seq: next.prListPollSeq}); cmd == nil {
+		t.Fatal("the rebuilt Model's list tick did not poll")
+	}
+}
