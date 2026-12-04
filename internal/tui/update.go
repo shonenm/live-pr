@@ -246,7 +246,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case prListPollTick:
-		return m, tea.Batch(schedulePRListPoll(), m.pollPRLists())
+		if msg.seq != m.prListPollSeq {
+			return m, nil
+		}
+		return m, tea.Batch(schedulePRListPoll(m.prListPollSeq), m.pollPRLists())
 	case viewPolled:
 		next, cmd := m.handleViewPolled(msg)
 		return next, cmd

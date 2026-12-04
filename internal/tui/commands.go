@@ -260,8 +260,8 @@ func scheduleNavigatorWatch() tea.Cmd {
 
 // schedulePRListPoll runs for the whole session: the tick reschedules itself
 // and refreshes only while the list is on screen.
-func schedulePRListPoll() tea.Cmd {
-	cmd, _ := schedulePoll(prListPollInterval, prListPollTick{})
+func schedulePRListPoll(seq int) tea.Cmd {
+	cmd, _ := schedulePoll(prListPollInterval, prListPollTick{seq: seq})
 	return cmd
 }
 
