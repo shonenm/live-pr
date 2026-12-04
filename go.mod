@@ -4,13 +4,13 @@ go 1.26.11
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.1.2
+	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/BurntSushi/toml v1.6.0
-	github.com/charmbracelet/bubbletea v1.3.10
+	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/colorprofile v0.4.3
-	github.com/charmbracelet/glamour v1.0.0
-	github.com/charmbracelet/x/ansi v0.11.10
+	github.com/charmbracelet/glamour v1.0.1
+	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/shonenm/portalis v0.1.0
 	github.com/spf13/cobra v1.10.2
