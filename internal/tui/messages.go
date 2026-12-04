@@ -35,7 +35,7 @@ type viewPolled struct {
 
 // navigatorWatchTick checks the shared navigator cache for a write by another
 // process.
-type navigatorWatchTick struct{}
+type navigatorWatchTick struct{ seq int }
 
 // navigatorChanged carries the navigator cache as it was last written.
 type navigatorChanged struct {

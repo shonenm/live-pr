@@ -253,8 +253,8 @@ const (
 )
 
 // scheduleNavigatorWatch runs for the whole session, like the PR list poll.
-func scheduleNavigatorWatch() tea.Cmd {
-	cmd, _ := schedulePoll(navigatorWatchInterval, navigatorWatchTick{})
+func scheduleNavigatorWatch(seq int) tea.Cmd {
+	cmd, _ := schedulePoll(navigatorWatchInterval, navigatorWatchTick{seq: seq})
 	return cmd
 }
 
