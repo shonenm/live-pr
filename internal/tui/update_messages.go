@@ -24,9 +24,15 @@ func appendUniquePRs(existing, added []gh.PR) []gh.PR {
 	}
 	for _, pr := range added {
 		if i, ok := index[pr.Number]; ok {
-			if !result[i].PreviewLoaded || pr.PreviewLoaded {
-				result[i] = pr
+			// A list row is newer than the preview it replaces but lacks what
+			// only a preview loads: keep that until the preview is refetched.
+			// The checks are not kept, since the row's rollup is the newer.
+			if old := result[i]; old.PreviewLoaded && !pr.PreviewLoaded {
+				pr.Body, pr.Conversation, pr.CommentCount = old.Body, old.Conversation, old.CommentCount
+				pr.Additions, pr.Deletions, pr.ChangedFiles = old.Additions, old.Deletions, old.ChangedFiles
+				pr.CommitCount, pr.Commits, pr.ClosingIssues = old.CommitCount, old.Commits, old.ClosingIssues
 			}
+			result[i] = pr
 		} else {
 			index[pr.Number] = len(result)
 			result = append(result, pr)

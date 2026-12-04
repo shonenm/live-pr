@@ -348,6 +348,7 @@ type Model struct {
 	localPollError            string
 	pollTimers                *pollTimers
 	poller                    *pollLock
+	prListPollSeq             int
 	revisionRelation          git.RevisionRelation
 	revisionAhead             int
 	revisionBehind            int
@@ -798,7 +799,7 @@ func (m Model) Init() tea.Cmd {
 	if m.screen == detailScreen && m.currentBranch != "HEAD" && !m.remote && m.cachePath != "" {
 		cmds = append(cmds, fetchGitHub(m.client, m.detailView.head, m.currentPRNumber(), m.targetGeneration))
 	}
-	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll(), scheduleNavigatorWatch())
+	cmds = append(cmds, m.nextLocalPoll(), schedulePRListPoll(m.prListPollSeq), scheduleNavigatorWatch())
 	if m.screen == detailScreen {
 		cmds = append(cmds, m.dispatchRichContent(), m.nextCIPoll())
 	}
@@ -857,6 +858,7 @@ func (m *Model) close() {
 func (m *Model) advanceAsyncGenerations(previous Model) {
 	m.cacheWrites = previous.cacheWrites
 	m.poller = previous.poller
+	m.prListPollSeq = previous.prListPollSeq
 	if previous.pollTimers != nil {
 		if previous.pollTimers.local != nil {
 			previous.pollTimers.local()
