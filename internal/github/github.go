@@ -779,8 +779,9 @@ const (
 	MergeRebase MergeMethod = "rebase"
 )
 
-// Merge merges a pull request with the given method.
-func (c Client) Merge(number int, headOID string, method MergeMethod) error {
+// Merge merges a pull request with the given method. admin merges past the
+// base branch's rules, which GitHub allows only to someone who may bypass them.
+func (c Client) Merge(number int, headOID string, method MergeMethod, admin bool) error {
 	if headOID == "" {
 		return errors.New("merge requires the reviewed head commit")
 	}
@@ -789,7 +790,11 @@ func (c Client) Merge(number int, headOID string, method MergeMethod) error {
 	default:
 		return fmt.Errorf("unknown merge method %q", method)
 	}
-	out, err := c.run("pr", "merge", strconv.Itoa(number), "--"+string(method), "--match-head-commit", headOID)
+	args := []string{"pr", "merge", strconv.Itoa(number), "--" + string(method), "--match-head-commit", headOID}
+	if admin {
+		args = append(args, "--admin")
+	}
+	out, err := c.run(args...)
 	if err != nil {
 		return commandError("gh pr merge", out, err)
 	}

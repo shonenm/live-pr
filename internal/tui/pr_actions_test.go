@@ -276,3 +276,51 @@ func TestOverlayPopupKeepsAlignmentOverWideRunes(t *testing.T) {
 		t.Fatalf("popup columns shifted between rows: %v", cols)
 	}
 }
+
+// A merge GitHub would refuse until the branch rules are met says so, asks a
+// second time, and only then merges past them.
+func TestBlockedMergeAsksAgainBeforeBypassingTheRules(t *testing.T) {
+	m := testModel()
+	client := &fakeGH{}
+	m.client = client
+	m.overlay = prActionOverlay{action: mergePR, pr: gh.PR{Number: 14, HeadRefOID: "abc123", MergeStateStatus: "BLOCKED"}}
+	if popup := ansi.Strip(m.overlay.render(m)); !strings.Contains(popup, "bypasses them") {
+		t.Fatalf("the picker does not say the merge bypasses the rules: %q", popup)
+	}
+	u, cmd := m.Update(keyPress("s"))
+	m = u.(Model)
+	popup := ansi.Strip(m.overlay.render(m))
+	if cmd != nil || m.pendingPRAction() != mergePR || !strings.Contains(popup, "Bypass the rules: Squash and merge?") {
+		t.Fatalf("s merged without asking again: cmd=%v popup=%q", cmd != nil, popup)
+	}
+	if u, cmd = m.Update(keyPress("enter")); cmd != nil || u.(Model).prActionRunning() != noPRAction {
+		t.Fatal("enter confirmed the bypass; only y should")
+	}
+	u, cmd = m.Update(keyPress("y"))
+	m = u.(Model)
+	if cmd == nil || m.prActionRunning() != mergePR {
+		t.Fatal("y did not start the bypass merge")
+	}
+	for _, inner := range cmd().(tea.BatchMsg) {
+		inner()
+	}
+	if !client.mergedAsAdmin {
+		t.Fatal("the bypass merge did not ask gh for --admin")
+	}
+
+	// Esc at the second question cancels the whole merge.
+	m.overlay = prActionOverlay{action: mergePR, pr: gh.PR{Number: 14, HeadRefOID: "abc123", MergeStateStatus: "BLOCKED"}}
+	u, _ = m.Update(keyPress("s"))
+	u, cmd = u.(Model).Update(keyPress("esc"))
+	if cmd != nil || u.(Model).overlay != nil {
+		t.Fatal("esc did not cancel the bypass question")
+	}
+
+	// A mergeable PR keeps merging on the first answer, without --admin.
+	client.mergedAsAdmin = true
+	m.overlay = prActionOverlay{action: mergePR, pr: gh.PR{Number: 15, HeadRefOID: "abc123", MergeStateStatus: "CLEAN"}}
+	u, cmd = m.Update(keyPress("s"))
+	if cmd == nil || u.(Model).prActionRunning() != mergePR {
+		t.Fatal("a mergeable PR asked again")
+	}
+}
