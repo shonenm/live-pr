@@ -342,7 +342,7 @@ func (o prActionOverlay) handleMouse(m Model, msg tea.MouseMsg) (Model, tea.Cmd)
 		m.overlay = nil
 		return m, nil
 	}
-	if o.action != mergePR {
+	if o.action != mergePR || o.bypass != "" {
 		return m, nil
 	}
 	_, top, _, _ := m.popupRect(popup)

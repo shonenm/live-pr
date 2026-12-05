@@ -24,6 +24,7 @@ type fakeGH struct {
 	findChecks         func(number int) (gh.PR, error)
 	loadConversation   func(number int) gh.ConversationDetail
 	merge              func(number int, headOID string, method gh.MergeMethod) error
+	mergedAsAdmin      bool
 	checkout           func(number int) error
 	close              func(number int) error
 	setStatus          func(pr gh.PR, target string) error
@@ -69,7 +70,8 @@ func (f *fakeGH) LoadConversation(number int) gh.ConversationDetail {
 	return gh.ConversationDetail{}
 }
 
-func (f *fakeGH) Merge(number int, headOID string, method gh.MergeMethod) error {
+func (f *fakeGH) Merge(number int, headOID string, method gh.MergeMethod, admin bool) error {
+	f.mergedAsAdmin = admin
 	if f.merge != nil {
 		return f.merge(number, headOID, method)
 	}
@@ -141,7 +143,7 @@ func TestRunPRActionMergeGuardsOnHeadCommit(t *testing.T) {
 		return nil
 	}}
 	pr := gh.PR{Number: 7, HeadRefOID: "abc123"}
-	msg, ok := runPRAction(client, nil, mergePR, pr, gh.MergeSquash)().(prActionDone)
+	msg, ok := runPRAction(client, nil, mergePR, pr, gh.MergeSquash, false)().(prActionDone)
 	if !ok {
 		t.Fatal("runPRAction did not return prActionDone")
 	}
@@ -160,7 +162,7 @@ func TestRunPRActionCloseSurfacesClientError(t *testing.T) {
 		gotNumber = number
 		return boom
 	}}
-	msg := runPRAction(client, nil, closePR, gh.PR{Number: 12}, gh.MergeCommit)().(prActionDone)
+	msg := runPRAction(client, nil, closePR, gh.PR{Number: 12}, gh.MergeCommit, false)().(prActionDone)
 	if gotNumber != 12 {
 		t.Fatalf("Close(%d); want 12", gotNumber)
 	}
@@ -181,7 +183,7 @@ func TestRunPRActionSameRepoCheckoutUsesGit(t *testing.T) {
 		return nil
 	}
 	pr := gh.PR{Number: 3, HeadRefName: "feature"}
-	msg := runPRAction(client, checkoutHead, checkoutPR, pr, gh.MergeCommit)().(prActionDone)
+	msg := runPRAction(client, checkoutHead, checkoutPR, pr, gh.MergeCommit, false)().(prActionDone)
 	if ghCalled || gotBranch != "feature" || msg.action != checkoutPR || msg.number != 3 || msg.err != nil {
 		t.Fatalf("git checkout branch=%q ghCalled=%v, prActionDone = %+v", gotBranch, ghCalled, msg)
 	}
@@ -198,13 +200,13 @@ func TestRunPRActionForkCheckoutFallsBackToGh(t *testing.T) {
 		return nil
 	}
 	pr := gh.PR{Number: 3, HeadRefName: "feature", IsCrossRepository: true}
-	msg := runPRAction(client, checkoutHead, checkoutPR, pr, gh.MergeCommit)().(prActionDone)
+	msg := runPRAction(client, checkoutHead, checkoutPR, pr, gh.MergeCommit, false)().(prActionDone)
 	if gotNumber != 3 || msg.action != checkoutPR || msg.err != nil {
 		t.Fatalf("Checkout(%d), prActionDone = %+v", gotNumber, msg)
 	}
 	// A PR without a known head branch cannot be checked out by name either.
 	gotNumber = 0
-	msg = runPRAction(client, checkoutHead, checkoutPR, gh.PR{Number: 4}, gh.MergeCommit)().(prActionDone)
+	msg = runPRAction(client, checkoutHead, checkoutPR, gh.PR{Number: 4}, gh.MergeCommit, false)().(prActionDone)
 	if gotNumber != 4 || msg.err != nil {
 		t.Fatalf("Checkout(%d), prActionDone = %+v", gotNumber, msg)
 	}

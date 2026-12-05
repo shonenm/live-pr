@@ -95,7 +95,7 @@ func (m Model) contextualKeys() keyMap {
 	modal := keyMap{Help: m.keys.Help, Quit: m.keys.Quit}
 	switch {
 	case m.pendingPRAction() != noPRAction:
-		modal.Select = key.NewBinding(key.WithKeys("y"), key.WithHelp(m.pendingPRAction().confirmKeys(), "confirm"))
+		modal.Select = key.NewBinding(key.WithKeys("y"), key.WithHelp(m.prActionPopup().confirmKeys(), "confirm"))
 		modal.Back = key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel"))
 		return modal
 	case m.overlay != nil:
@@ -283,7 +283,7 @@ type githubClient interface {
 	FindPreview(number int) (gh.PR, error)
 	FindChecks(number int) (gh.PR, error)
 	LoadConversation(number int) gh.ConversationDetail
-	Merge(number int, headOID string, method gh.MergeMethod) error
+	Merge(number int, headOID string, method gh.MergeMethod, admin bool) error
 	Checkout(number int) error
 	Close(number int) error
 	SetStatus(pr gh.PR, target string) error
