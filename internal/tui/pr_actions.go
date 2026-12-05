@@ -61,6 +61,15 @@ type prActionOverlay struct {
 	// attestation is the local verification of pr's head tree, nil until
 	// verifyMergeAttestation answers.
 	attestation *mergeAttestation
+	// bypass is the method waiting for the second confirmation a merge past
+	// the base branch's rules asks for; empty before a method is picked.
+	bypass gh.MergeMethod
+}
+
+// needsBypass reports that GitHub refuses a plain merge of pr until the base
+// branch's rules are met, so only a merge that bypasses them can land it now.
+func needsBypass(pr gh.PR) bool {
+	return pr.MergeStateStatus == "BLOCKED" || pr.MergeStateStatus == "BEHIND"
 }
 
 // openPRAction asks for confirmation before running action on pr.
@@ -118,12 +127,15 @@ func (o prActionOverlay) handleKey(m Model, msg tea.KeyPressMsg) (Model, tea.Cmd
 	}
 	switch msg.String() {
 	case "y":
+		if o.bypass != "" {
+			return o.submit(m, o.bypass)
+		}
 		return o.submit(m, o.selectedMethod(m))
 	case "n", "q", "esc":
 		m.overlay = nil
 		return m, nil
 	}
-	if o.action != mergePR {
+	if o.action != mergePR || o.bypass != "" {
 		return m, nil
 	}
 	methodCount := len(m.mergeMethodOptions())
@@ -145,24 +157,32 @@ func (o prActionOverlay) handleKey(m Model, msg tea.KeyPressMsg) (Model, tea.Cmd
 	return m, nil
 }
 
-// submit fires the confirmed action; method only matters to a merge.
+// submit fires the confirmed action; method only matters to a merge. A merge
+// that has to bypass the base branch's rules asks once more first, and only y
+// answers that.
 func (o prActionOverlay) submit(m Model, method gh.MergeMethod) (Model, tea.Cmd) {
+	admin := o.action == mergePR && needsBypass(o.pr)
+	if admin && o.bypass == "" {
+		o.bypass = method
+		m.overlay = o
+		return m, nil
+	}
 	o.running = true
 	m.overlay = o
 	m.notice = ""
 	spinner := m.startSpinner()
-	return m, tea.Batch(runPRAction(m.client, m.checkoutHead, o.action, o.pr, method), spinner)
+	return m, tea.Batch(runPRAction(m.client, m.checkoutHead, o.action, o.pr, method, admin), spinner)
 }
 
 // runPRAction executes one confirmed PR action. checkoutHead checks out a
 // same-repository head branch with plain git; fork heads (cross-repository)
 // keep gh pr checkout, which knows how to wire up the fork's remote.
-func runPRAction(client githubClient, checkoutHead func(branch string) error, action prAction, pr gh.PR, method gh.MergeMethod) tea.Cmd {
+func runPRAction(client githubClient, checkoutHead func(branch string) error, action prAction, pr gh.PR, method gh.MergeMethod, admin bool) tea.Cmd {
 	return func() tea.Msg {
 		var err error
 		switch action {
 		case mergePR:
-			err = client.Merge(pr.Number, pr.HeadRefOID, method)
+			err = client.Merge(pr.Number, pr.HeadRefOID, method, admin)
 		case checkoutPR:
 			if pr.IsCrossRepository || pr.HeadRefName == "" || checkoutHead == nil {
 				err = client.Checkout(pr.Number)
@@ -190,10 +210,10 @@ func actionLabel(action prAction) string {
 }
 
 // confirmKeys names the keys that confirm the action's popup, for the footer:
-// Enter picks the highlighted merge method, while checkout and close answer
-// to y alone.
-func (a prAction) confirmKeys() string {
-	if a == mergePR {
+// Enter picks the highlighted merge method, while checkout, close, and the
+// bypass question answer to y alone.
+func (o prActionOverlay) confirmKeys() string {
+	if o.action == mergePR && o.bypass == "" {
 		return "y/↵"
 	}
 	return "y"
@@ -247,6 +267,10 @@ func (o prActionOverlay) render(m Model) string {
 	switch o.action {
 	case mergePR:
 		message = mergeMethodPrompt(o.selectedMethod(m))
+		if o.bypass != "" {
+			message = "Bypass the rules: " + mergeMethodPrompt(o.bypass)
+			break
+		}
 		for i, method := range m.mergeMethodOptions() {
 			prefix, style := "  ", stFg
 			if i == o.methodCursor {
@@ -269,6 +293,9 @@ func (o prActionOverlay) render(m Model) string {
 			lines = append(lines, conditions...)
 			lines = append(lines, "")
 		}
+		if needsBypass(o.pr) {
+			lines = append(lines, stAttention.Render("⚠ rules not met · merging bypasses them"), "")
+		}
 		if checks := o.localCheckLines(m); len(checks) > 0 {
 			lines = append(lines, checks...)
 			lines = append(lines, "")
@@ -281,7 +308,7 @@ func (o prActionOverlay) render(m Model) string {
 	lines = append(lines, stFg.Render(message))
 	if o.running {
 		lines = append(lines, "", stAttention.Render(m.loadSpinner.View()+" "+label+" in progress…"))
-	} else if o.action == mergePR {
+	} else if o.action == mergePR && o.bypass == "" {
 		lines = append(lines, "", stMuted.Render("j/k select · y confirm · m/s/r · Esc cancel"))
 	} else {
 		lines = append(lines, "", stMuted.Render("y confirm · n / Esc cancel"))
