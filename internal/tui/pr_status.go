@@ -198,6 +198,19 @@ func (m Model) applyPRStateChange(pr gh.PR) (Model, tea.Cmd) {
 			prs = append(prs, existing)
 		}
 		page.prs = prs
+		if len(page.stackPRs) > 0 {
+			stackPRs := page.stackPRs[:0]
+			for _, existing := range page.stackPRs {
+				if existing.Number == pr.Number {
+					if matchesListState(pr, state) && m.matchesView(pr, view) && prfilter.Matches(pr, filter, m.viewerLogin) {
+						stackPRs = append(stackPRs, pr)
+					}
+					continue
+				}
+				stackPRs = append(stackPRs, existing)
+			}
+			page.stackPRs = stackPRs
+		}
 		m.prList.pages[key] = page
 	}
 	m.prList.generation++

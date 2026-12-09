@@ -24,9 +24,11 @@ type PRSnapshot struct {
 // PRViewCache preserves loaded row order and an exact server count without
 // duplicating PR metadata already stored in NavigatorCache.PRs.
 type PRViewCache struct {
-	Numbers    []int  `json:"numbers,omitempty"`
-	TotalCount int    `json:"total_count,omitempty"`
-	FetchedAt  string `json:"fetched_at,omitempty"`
+	Numbers      []int       `json:"numbers,omitempty"`
+	StackNumbers []int       `json:"stack_numbers,omitempty"`
+	StackParents map[int]int `json:"stack_parents,omitempty"`
+	TotalCount   int         `json:"total_count,omitempty"`
+	FetchedAt    string      `json:"fetched_at,omitempty"`
 	// The position after Numbers, so another process can take the view over
 	// and keep paging from it.
 	EndCursor   string `json:"end_cursor,omitempty"`
@@ -69,6 +71,24 @@ func (c NavigatorCache) View(name string) ([]PR, PRViewCache, bool) {
 	return prs, view, true
 }
 
+func (c NavigatorCache) ViewStackPRs(name string) []PR {
+	view, ok := c.Views[name]
+	if !ok || len(view.StackNumbers) == 0 {
+		return nil
+	}
+	byNumber := make(map[int]PR, len(c.PRs))
+	for _, pr := range c.PRs {
+		byNumber[pr.Number] = pr
+	}
+	prs := make([]PR, 0, len(view.StackNumbers))
+	for _, number := range view.StackNumbers {
+		if pr, exists := byNumber[number]; exists {
+			prs = append(prs, pr)
+		}
+	}
+	return prs
+}
+
 func (c *NavigatorCache) SetView(name string, prs []PR, total int, fetchedAt string) {
 	if c.Views == nil {
 		c.Views = map[string]PRViewCache{}
@@ -82,6 +102,36 @@ func (c *NavigatorCache) SetView(name string, prs []PR, total int, fetchedAt str
 	c.Views[name] = PRViewCache{Numbers: numbers, TotalCount: total, FetchedAt: fetchedAt}
 }
 
+// SetViewStacks records supplemented cross-page ancestor PRs and git-resolved
+// parent links on an existing cached view.
+func (c *NavigatorCache) SetViewStacks(name string, stackPRs []PR, stackParents map[int]int) {
+	view, ok := c.Views[name]
+	if !ok {
+		return
+	}
+	if len(stackPRs) > 0 {
+		numbers := make([]int, 0, len(stackPRs))
+		for _, pr := range stackPRs {
+			if pr.Number > 0 {
+				numbers = append(numbers, pr.Number)
+			}
+		}
+		view.StackNumbers = numbers
+	} else {
+		view.StackNumbers = nil
+	}
+	if len(stackParents) > 0 {
+		copied := make(map[int]int, len(stackParents))
+		for k, v := range stackParents {
+			copied[k] = v
+		}
+		view.StackParents = copied
+	} else {
+		view.StackParents = nil
+	}
+	c.Views[name] = view
+}
+
 func (c *NavigatorCache) PrunePRs() {
 	if len(c.Views) == 0 {
 		return
@@ -89,6 +139,9 @@ func (c *NavigatorCache) PrunePRs() {
 	keep := map[int]bool{}
 	for _, view := range c.Views {
 		for _, number := range view.Numbers {
+			keep[number] = true
+		}
+		for _, number := range view.StackNumbers {
 			keep[number] = true
 		}
 	}
@@ -184,6 +237,15 @@ func (c NavigatorCache) Clone() NavigatorCache {
 	c.FetchedStates = states
 	views := make(map[string]PRViewCache, len(c.Views))
 	for k, v := range c.Views {
+		v.Numbers = append([]int(nil), v.Numbers...)
+		v.StackNumbers = append([]int(nil), v.StackNumbers...)
+		if len(v.StackParents) > 0 {
+			parents := make(map[int]int, len(v.StackParents))
+			for child, parent := range v.StackParents {
+				parents[child] = parent
+			}
+			v.StackParents = parents
+		}
 		views[k] = v
 	}
 	c.Views = views
@@ -234,6 +296,9 @@ func (c *NavigatorCache) merge(disk NavigatorCache) {
 		}
 		c.Views[name] = view
 		for _, number := range view.Numbers {
+			wanted[number] = true
+		}
+		for _, number := range view.StackNumbers {
 			wanted[number] = true
 		}
 	}
