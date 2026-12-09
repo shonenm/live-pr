@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,8 +59,9 @@ type prListModel struct {
 
 // prPageRef locates one PR inside prListModel.pages by page key and position.
 type prPageRef struct {
-	key string
-	idx int
+	key   string
+	idx   int
+	stack bool
 }
 
 // pagePR returns a pointer to the pages entry holding number, keeping a lazy
@@ -70,17 +72,29 @@ type prPageRef struct {
 // without reassigning pages[key].
 func (l *prListModel) pagePR(number int) *gh.PR {
 	if ref, ok := l.pageIndex[number]; ok {
-		if page, exists := l.pages[ref.key]; exists && ref.idx < len(page.prs) && page.prs[ref.idx].Number == number {
-			return &page.prs[ref.idx]
+		if page, exists := l.pages[ref.key]; exists {
+			if ref.stack {
+				if ref.idx < len(page.stackPRs) && page.stackPRs[ref.idx].Number == number {
+					return &page.stackPRs[ref.idx]
+				}
+			} else if ref.idx < len(page.prs) && page.prs[ref.idx].Number == number {
+				return &page.prs[ref.idx]
+			}
 		}
 	}
 	l.pageIndex = map[int]prPageRef{}
 	for key, page := range l.pages {
+		for i := range page.stackPRs {
+			l.pageIndex[page.stackPRs[i].Number] = prPageRef{key: key, idx: i, stack: true}
+		}
 		for i := range page.prs {
 			l.pageIndex[page.prs[i].Number] = prPageRef{key: key, idx: i}
 		}
 	}
 	if ref, ok := l.pageIndex[number]; ok {
+		if ref.stack {
+			return &l.pages[ref.key].stackPRs[ref.idx]
+		}
 		return &l.pages[ref.key].prs[ref.idx]
 	}
 	return nil
@@ -168,7 +182,14 @@ func (m *Model) seedPRPages() {
 					prs = append(prs, pr)
 				}
 			}
-			m.prList.pages[key] = prPageState{prs: prs, total: cached.TotalCount, loaded: true}
+			stackPRs := filterOutPRNumbers(m.navigator.ViewStackPRs(m.viewName(view)), prs)
+			m.prList.pages[key] = prPageState{
+				prs:          prs,
+				stackPRs:     stackPRs,
+				stackParents: cloneIntMap(cached.StackParents),
+				total:        cached.TotalCount,
+				loaded:       true,
+			}
 			continue
 		}
 		var prs []gh.PR
@@ -253,12 +274,14 @@ func (m Model) handleNavigatorChanged(msg navigatorChanged) (Model, tea.Cmd) {
 		name := m.viewName(view)
 		prs, cached, ok := msg.cache.View(name)
 		key := prPageKey(view, m.standardPRListState(view), "")
-		if !ok || cached.FetchedAt <= m.navigator.Views[name].FetchedAt || len(prs) < len(m.prList.pages[key].prs) {
+		prev := m.navigator.Views[name]
+		stackUpdated := cached.FetchedAt == prev.FetchedAt && cached.FetchedAt != "" && (!slices.Equal(cached.StackNumbers, prev.StackNumbers) || !maps.Equal(cached.StackParents, prev.StackParents))
+		if !ok || (cached.FetchedAt <= prev.FetchedAt && !stackUpdated) || len(prs) < len(m.prList.pages[key].prs) {
 			continue
 		}
 		taken := gh.PRPage{Repository: msg.cache.Repository, ViewerLogin: msg.cache.ViewerLogin, PRs: prs, TotalCount: cached.TotalCount, PageInfo: gh.PageInfo{HasNextPage: cached.HasNextPage, EndCursor: cached.EndCursor}}
 		var cmd tea.Cmd
-		m, cmd = m.takeView(view, taken, cached.FetchedAt)
+		m, cmd = m.takeView(view, taken, msg.cache.ViewStackPRs(name), cached.StackParents, cached.FetchedAt)
 		cmds = append(cmds, cmd)
 	}
 	return m, tea.Batch(cmds...)
@@ -268,22 +291,25 @@ func (m Model) handleNavigatorChanged(msg navigatorChanged) (Model, tea.Cmd) {
 // the list without touching the file. The view on screen goes through the
 // same path as a response to its own request; any other tab only has its
 // page replaced.
-func (m Model) takeView(view prView, page gh.PRPage, fetchedAt string) (Model, tea.Cmd) {
+func (m Model) takeView(view prView, page gh.PRPage, stackPRs []gh.PR, stackParents map[int]int, fetchedAt string) (Model, tea.Cmd) {
 	key := prPageKey(view, m.standardPRListState(view), "")
 	if key == m.prList.activePage {
-		return m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: key, page: page, fetchedAt: fetchedAt})
+		return m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: key, page: page, stackPRs: stackPRs, stackParents: stackParents, fetchedAt: fetchedAt})
 	}
 	if m.prList.pages == nil {
 		m.prList.pages = map[string]prPageState{}
 	}
 	name := m.viewName(view)
+	stackPRs = filterOutPRNumbers(stackPRs, page.PRs)
 	m.navigator.PRs = appendUniquePRs(m.navigator.PRs, page.PRs)
+	m.navigator.PRs = appendUniquePRs(m.navigator.PRs, stackPRs)
 	m.navigator.SetView(name, page.PRs, page.TotalCount, fetchedAt)
+	m.navigator.SetViewStacks(name, stackPRs, stackParents)
 	cached := m.navigator.Views[name]
 	cached.EndCursor, cached.HasNextPage = page.PageInfo.EndCursor, page.PageInfo.HasNextPage
 	m.navigator.Views[name] = cached
 	m.navigator.PrunePRs()
-	m.prList.pages[key] = prPageState{prs: page.PRs, total: page.TotalCount, endCursor: cached.EndCursor, hasNext: cached.HasNextPage, loaded: true, fresh: true}
+	m.prList.pages[key] = prPageState{prs: page.PRs, stackPRs: stackPRs, stackParents: cloneIntMap(stackParents), total: page.TotalCount, endCursor: cached.EndCursor, hasNext: cached.HasNextPage, loaded: true, fresh: true}
 	return m, m.sync()
 }
 
@@ -377,18 +403,23 @@ func (m *Model) pollPRLists() tea.Cmd {
 			continue
 		}
 		state := m.standardPRListState(view)
-		cmds = append(cmds, pollView(m.client, view, m.viewName(view), m.prViewSearch(view, state, ""), len(m.prList.pages[prPageKey(view, state, "")].prs)))
+		cmds = append(cmds, pollView(m.client, m.resolveStackGit, m.defaultBranch, view, state, m.viewName(view), m.prViewSearch(view, state, ""), len(m.prList.pages[prPageKey(view, state, "")].prs)))
 	}
 	return tea.Batch(cmds...)
 }
 
 // pollView fetches a view for the shared cache, apart from any request the
 // list screen has in flight.
-func pollView(client githubClient, view prView, name, query string, minCount int) tea.Cmd {
+func pollView(client githubClient, resolveGit stackGitResolver, defaultBranch string, view prView, state prListState, name, query string, minCount int) tea.Cmd {
 	fetch := fetchPRList(client, 0, "", query, "", false, minCount)
 	return func() tea.Msg {
 		fetched := fetch().(prListRefreshed)
-		return viewPolled{view: view, name: name, page: fetched.page, err: fetched.err}
+		var stackPRs []gh.PR
+		var stackParents map[int]int
+		if fetched.err == nil && state != closedPRListState {
+			stackPRs, stackParents = resolveStackAncestors(client, resolveGit, fetched.page.PRs, defaultBranch, fetched.page.PageInfo.HasNextPage)
+		}
+		return viewPolled{view: view, name: name, page: fetched.page, stackPRs: stackPRs, stackParents: stackParents, err: fetched.err}
 	}
 }
 
@@ -397,7 +428,7 @@ func (m Model) handleViewPolled(msg viewPolled) (Model, tea.Cmd) {
 	if msg.err != nil || int(msg.view) >= len(m.views) || m.viewName(msg.view) != msg.name {
 		return m, nil
 	}
-	m, cmd := m.takeView(msg.view, msg.page, time.Now().UTC().Format(time.RFC3339))
+	m, cmd := m.takeView(msg.view, msg.page, msg.stackPRs, msg.stackParents, time.Now().UTC().Format(time.RFC3339))
 	return m, tea.Batch(cmd, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
 }
 
@@ -509,17 +540,27 @@ func (m *Model) applyPRFilters(selectedNumber int) {
 	}
 	page, paged := m.prList.pages[m.prList.activePage]
 	var source []gh.PR
+	var sourceNumbers map[int]bool
 	if page.loaded {
 		source = append([]gh.PR(nil), page.prs...)
+		sourceNumbers = make(map[int]bool, len(page.prs))
+		for _, pr := range page.prs {
+			sourceNumbers[pr.Number] = true
+		}
+		if m.prList.state != closedPRListState && len(page.stackPRs) > 0 {
+			// Supplemented stack ancestors are evaluated against the view and
+			// filter locally, so they are intentionally omitted from sourceNumbers.
+			source = appendUniquePRs(source, page.stackPRs)
+		}
 	} else {
 		// Legacy/cache fallback before the first page arrives.
 		source = append([]gh.PR(nil), m.navigator.PRs...)
+		sourceNumbers = make(map[int]bool, len(source))
+		for _, pr := range source {
+			sourceNumbers[pr.Number] = true
+		}
 	}
 	slices.SortFunc(source, func(a, b gh.PR) int { return b.Number - a.Number })
-	sourceNumbers := make(map[int]bool, len(source))
-	for _, pr := range source {
-		sourceNumbers[pr.Number] = true
-	}
 	m.prList.all = m.withLocalPR(source)
 	m.recomputeViewCounts(page, paged)
 	m.prList.filtered = make([]gh.PR, 0, len(m.prList.all))
@@ -545,7 +586,10 @@ func (m *Model) applyPRFilters(selectedNumber int) {
 	if m.prList.state == closedPRListState {
 		m.prList.stacks = prfilter.SingleStacks(m.prList.filtered)
 	} else {
-		m.prList.stacks = prfilter.BuildStacks(m.prList.filtered)
+		m.prList.stacks = prfilter.BuildStacksWithOptions(m.prList.filtered, prfilter.StackOptions{
+			DefaultBranch:  m.defaultBranch,
+			ParentByNumber: page.stackParents,
+		})
 	}
 	m.prList.open = make([]gh.PR, 0, len(m.prList.filtered))
 	for _, stack := range m.prList.stacks {

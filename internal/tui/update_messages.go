@@ -95,6 +95,19 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	page.endCursor = msg.page.PageInfo.EndCursor
 	page.hasNext = msg.page.PageInfo.HasNextPage
 	page.loaded, page.fresh = true, true
+	needStacks := msg.fetchedAt == "" && m.needsStackResolution(page.prs, page.hasNext)
+	switch {
+	case msg.fetchedAt != "":
+		page.stackPRs = filterOutPRNumbers(msg.stackPRs, page.prs)
+		page.stackParents = cloneIntMap(msg.stackParents)
+	case !msg.appendPage && !needStacks:
+		page.stackPRs = nil
+		page.stackParents = nil
+	default:
+		// Keep previously resolved stack ancestors in place while the fresh
+		// resolution runs so stacked rows do not vanish and jump the cursor.
+		page.stackPRs = filterOutPRNumbers(page.stackPRs, page.prs)
+	}
 	m.prList.pages[msg.key] = page
 	if !msg.appendPage {
 		m.prList.previewLoading = map[int]bool{}
@@ -115,8 +128,10 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	cacheUpdated := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
 	if cacheUpdated {
 		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, msg.page.PRs)
+		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, page.stackPRs)
 		name := m.viewName(m.prList.view)
 		m.navigator.SetView(name, page.prs, page.total, now)
+		m.navigator.SetViewStacks(name, page.stackPRs, page.stackParents)
 		view := m.navigator.Views[name]
 		view.EndCursor, view.HasNextPage = page.endCursor, page.hasNext
 		m.navigator.Views[name] = view
@@ -137,6 +152,9 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.syncCachedPRState(msg.page.PRs)
 	m.applyPRFilters(selectedNumber)
 	cmds := []tea.Cmd{m.sync(), loadListAvatarColors(m.prList.generation, msg.page.PRs)}
+	if needStacks {
+		cmds = append(cmds, resolvePRStacks(m.client, m.resolveStackGit, m.prList.generation, msg.key, page.prs, m.defaultBranch, page.hasNext))
+	}
 	// A page taken from the shared cache is already in the file.
 	if cacheUpdated && msg.fetchedAt == "" {
 		cmds = append(cmds, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
@@ -148,6 +166,52 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	}
 	return m, tea.Batch(cmds...)
 
+}
+
+func (m Model) handlePRStacksResolved(msg prStacksResolved) (Model, tea.Cmd) {
+	if msg.generation != m.prList.generation || msg.key != m.prList.activePage || m.prList.state == closedPRListState {
+		return m, nil
+	}
+	page, ok := m.prList.pages[msg.key]
+	if !ok || !page.loaded {
+		return m, nil
+	}
+	selectedNumber := m.prList.selectedPRNumber()
+	// Merge with any already-loaded previews on prior stackPRs before replacing.
+	merged := filterOutPRNumbers(msg.stackPRs, page.prs)
+	if len(page.stackPRs) > 0 && len(merged) > 0 {
+		prev := make(map[int]gh.PR, len(page.stackPRs))
+		for _, pr := range page.stackPRs {
+			prev[pr.Number] = pr
+		}
+		for i, pr := range merged {
+			if old, exists := prev[pr.Number]; exists && old.PreviewLoaded && !pr.PreviewLoaded {
+				pr.Body, pr.Conversation, pr.CommentCount = old.Body, old.Conversation, old.CommentCount
+				pr.Additions, pr.Deletions, pr.ChangedFiles = old.Additions, old.Deletions, old.ChangedFiles
+				pr.CommitCount, pr.Commits, pr.ClosingIssues = old.CommitCount, old.Commits, old.ClosingIssues
+				merged[i] = pr
+			}
+		}
+	}
+	page.stackPRs = merged
+	page.stackParents = cloneIntMap(msg.stackParents)
+	m.prList.pages[msg.key] = page
+	cacheUpdated := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
+	if cacheUpdated {
+		name := m.viewName(m.prList.view)
+		m.navigator.PRs = appendUniquePRs(m.navigator.PRs, page.stackPRs)
+		m.navigator.SetViewStacks(name, page.stackPRs, page.stackParents)
+		m.navigator.PrunePRs()
+	}
+	m.applyPRFilters(selectedNumber)
+	cmds := []tea.Cmd{m.sync()}
+	if len(page.stackPRs) > 0 {
+		cmds = append(cmds, loadListAvatarColors(m.prList.generation, page.stackPRs))
+	}
+	if cacheUpdated {
+		cmds = append(cmds, m.saveNavigatorCacheCmd(m.navigatorPath, m.navigator))
+	}
+	return m, tea.Batch(cmds...)
 }
 
 // syncCachedPRState keeps the checked-out branch's PR in step with what the
@@ -264,11 +328,17 @@ func (m Model) handlePRPreviewLoaded(msg prPreviewLoaded) (Model, tea.Cmd) {
 	}
 	if i, ok := m.navigatorPRPosition(msg.number); ok {
 		msg.pr.ViewerReviewRequested = m.navigator.PRs[i].ViewerReviewRequested
+		if len(msg.pr.BaseRefParents) == 0 && msg.pr.BaseRefOID == m.navigator.PRs[i].BaseRefOID {
+			msg.pr.BaseRefParents = m.navigator.PRs[i].BaseRefParents
+		}
 		m.navigator.PRs[i] = msg.pr
 	}
 	if row := m.prList.pagePR(msg.number); row != nil {
 		c := msg.pr
 		c.ViewerReviewRequested = row.ViewerReviewRequested
+		if len(c.BaseRefParents) == 0 && c.BaseRefOID == row.BaseRefOID {
+			c.BaseRefParents = row.BaseRefParents
+		}
 		*row = c
 	}
 	// The full recompute must stay: preview loads refresh fields the local

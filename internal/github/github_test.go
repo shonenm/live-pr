@@ -646,3 +646,57 @@ func TestCommentWriteErrorsCarryCommandOutput(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchPRsDecodesBaseRefParentsInBFSOrder(t *testing.T) {
+	client := Client{repo: &repositoryIdentity{nameWithOwner: "acme/repo"}, run: func(args ...string) ([]byte, error) {
+		return []byte(`{"data":{"viewer":{"login":"me"},"search":{"issueCount":1,"nodes":[{"number":1898,"state":"OPEN","baseRefName":"1867-stack-base","baseRefOid":"23ec1994b","baseRef":{"target":{"parents":{"nodes":[{"oid":"de7d68e1a","parents":{"nodes":[{"oid":"main0"}]}},{"oid":"cd5451179","parents":{"nodes":[{"oid":"c7d340708"},{"oid":"de7d68e1a"}]}}]}}},"headRefName":"1867-feat","headRefOid":"67b8220d7"}],"pageInfo":{"hasNextPage":false}}}}`), nil
+	}}
+	page, err := client.SearchPRs("is:open", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"de7d68e1a", "cd5451179", "main0", "c7d340708"}
+	if len(page.PRs) != 1 || !reflect.DeepEqual(page.PRs[0].BaseRefParents, want) {
+		t.Fatalf("BaseRefParents = %#v, want %#v", page.PRs[0].BaseRefParents, want)
+	}
+}
+
+func TestListOpenPRRefsPaginatesAndDecodesBaseParents(t *testing.T) {
+	var calls int
+	var cursors []string
+	client := Client{repo: &repositoryIdentity{nameWithOwner: "acme/repo"}, run: func(args ...string) ([]byte, error) {
+		calls++
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "after=C1") {
+			cursors = append(cursors, "C1")
+			return []byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"number":1984,"state":"OPEN","baseRefName":"main","headRefName":"spec-1","headRefOid":"c7d340708"}],"pageInfo":{"hasNextPage":false}}}}}`), nil
+		}
+		cursors = append(cursors, "")
+		return []byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"number":1898,"state":"OPEN","baseRefName":"1867-stack-base","baseRefOid":"23ec1994b","baseRef":{"target":{"parents":{"nodes":[{"oid":"de7d68e1a"},{"oid":"cd5451179"}]}}},"headRefName":"1867-feat","headRefOid":"67b8220d7"}],"pageInfo":{"hasNextPage":true,"endCursor":"C1"}}}}}`), nil
+	}}
+	refs, err := client.ListOpenPRRefs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || !reflect.DeepEqual(cursors, []string{"", "C1"}) || len(refs) != 2 {
+		t.Fatalf("calls=%d cursors=%v refs=%#v", calls, cursors, refs)
+	}
+	if refs[0].Number != 1898 || !reflect.DeepEqual(refs[0].BaseRefParents, []string{"de7d68e1a", "cd5451179"}) || refs[1].Number != 1984 {
+		t.Fatalf("refs = %#v", refs)
+	}
+}
+
+func TestFindPRListRowsBatchesAndPreservesOrder(t *testing.T) {
+	var queries []string
+	client := Client{repo: &repositoryIdentity{nameWithOwner: "acme/repo"}, run: func(args ...string) ([]byte, error) {
+		queries = append(queries, strings.Join(args, " "))
+		return []byte(`{"data":{"repository":{"pr0":{"number":1984,"state":"OPEN","title":"time encodings","baseRefName":"main","headRefName":"spec-1"},"pr1":{"number":1989,"state":"OPEN","title":"credential output","baseRefName":"spec-1","headRefName":"spec-2"},"pr2":null}}}`), nil
+	}}
+	rows, err := client.FindPRListRows([]int{1984, 1989, 1984, 0, 9999})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(queries) != 1 || len(rows) != 2 || rows[0].Number != 1984 || rows[1].Number != 1989 {
+		t.Fatalf("rows=%#v queries=%v", rows, queries)
+	}
+}

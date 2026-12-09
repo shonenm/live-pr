@@ -164,6 +164,75 @@ func IsAncestor(ancestor, descendant string) (bool, error) {
 	return true, nil
 }
 
+// ExistingCommits checks which commit OIDs are present in the local object
+// database using one git cat-file --batch-check invocation. Non-OID strings
+// are ignored.
+func ExistingCommits(oids []string) (map[string]bool, error) {
+	candidates := make([]string, 0, len(oids))
+	seen := make(map[string]bool, len(oids))
+	for _, oid := range oids {
+		if !looksLikeOID(oid) || seen[oid] {
+			continue
+		}
+		seen[oid] = true
+		candidates = append(candidates, oid)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	if done := debugtime.Start("git cat-file commits"); done != nil {
+		defer done()
+	}
+	cmd := exec.Command("git", "cat-file", "--batch-check=%(objectname) %(objecttype)")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	var stdin, stderr bytes.Buffer
+	for _, oid := range candidates {
+		stdin.WriteString(oid)
+		stdin.WriteByte('\n')
+	}
+	cmd.Stdin = &stdin
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			return nil, fmt.Errorf("git cat-file --batch-check: %w: %s", err, detail)
+		}
+		return nil, fmt.Errorf("git cat-file --batch-check: %w", err)
+	}
+	existing := make(map[string]bool, len(candidates))
+	scanner := bufio.NewScanner(bytes.NewReader(out))
+	for i := 0; i < len(candidates) && scanner.Scan(); i++ {
+		if strings.HasSuffix(scanner.Text(), " commit") {
+			existing[candidates[i]] = true
+		}
+	}
+	return existing, nil
+}
+
+// CommitAncestors returns commit OIDs reachable from rev and not from any
+// commit in excludes, in reverse topological order (descendants before
+// ancestors), capped at maxCount. Every rev and exclude must resolve locally.
+func CommitAncestors(rev string, excludes []string, maxCount int) ([]string, error) {
+	if rev == "" || maxCount <= 0 {
+		return nil, nil
+	}
+	args := []string{"rev-list", "--topo-order", fmt.Sprintf("--max-count=%d", maxCount), "--end-of-options", rev}
+	for _, ex := range excludes {
+		if ex != "" {
+			args = append(args, "^"+ex)
+		}
+	}
+	out, err := run(args...)
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, nil
+	}
+	return strings.Split(out, "\n"), nil
+}
+
 // Push pushes the branch to origin, setting upstream. A stalled SSH/HTTPS
 // transport must not hang the caller forever, so the push is bounded; the
 // limit is longer than FetchPull's because a push carries data up.
