@@ -30,6 +30,7 @@ type PR struct {
 	State                 string                  `json:"state"`
 	BaseRefName           string                  `json:"baseRefName,omitempty"`
 	BaseRefOID            string                  `json:"baseRefOid,omitempty"`
+	BaseRefParents        []string                `json:"baseRefParents,omitempty"`
 	HeadRefName           string                  `json:"headRefName,omitempty"`
 	HeadRefOID            string                  `json:"headRefOid,omitempty"`
 	IsDraft               bool                    `json:"isDraft,omitempty"`
@@ -193,12 +194,60 @@ type PRPage struct {
 	PageInfo    PageInfo
 }
 
+type baseRefNode struct {
+	Target struct {
+		Parents struct {
+			Nodes []struct {
+				OID     string `json:"oid"`
+				Parents struct {
+					Nodes []struct {
+						OID string `json:"oid"`
+					} `json:"nodes"`
+				} `json:"parents"`
+			} `json:"nodes"`
+		} `json:"parents"`
+	} `json:"target"`
+}
+
+func (b *baseRefNode) parentOIDs() []string {
+	if b == nil || len(b.Target.Parents.Nodes) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(b.Target.Parents.Nodes)*2)
+	var out []string
+	add := func(oid string) {
+		if oid != "" && !seen[oid] {
+			seen[oid] = true
+			out = append(out, oid)
+		}
+	}
+	// BFS order: direct parents precede grandparents so shallower commits win
+	// over deeper ancestors when resolving synthetic merge bases.
+	for _, parent := range b.Target.Parents.Nodes {
+		add(parent.OID)
+	}
+	for _, parent := range b.Target.Parents.Nodes {
+		for _, grandparent := range parent.Parents.Nodes {
+			add(grandparent.OID)
+		}
+	}
+	return out
+}
+
+const (
+	baseRefParentsSelection = `baseRef{target{... on Commit{parents(first:10){nodes{oid parents(first:5){nodes{oid}}}}}}}`
+	prListNodeSelection     = `number url title state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isDraft isCrossRepository mergeable mergeStateStatus reviewDecision updatedAt createdAt author{login avatarUrl} assignees(first:10){nodes{login avatarUrl}} reviewRequests(first:20){nodes{requestedReviewer{... on User{login avatarUrl}}}} labels(first:20){nodes{name color}} statusCheckRollup{state contexts{checkRunCountsByState{count state} statusContextCountsByState{count state}}}`
+	maxOpenPRRefPages       = 5
+	maxPRListRowBatch       = 25
+)
+
 // prListNode is a GraphQL list row. The scalar leaves decode straight into
 // the embedded PR (same json tags); only the GraphQL connection shapes need
 // their own fields, which shadow the PR slices of the same name during
 // decoding and are copied over in pullRequest.
 type prListNode struct {
 	PR
+	BaseRef   *baseRefNode `json:"baseRef"`
 	Assignees struct {
 		Nodes []PRUser `json:"nodes"`
 	} `json:"assignees"`
@@ -218,6 +267,9 @@ type prListNode struct {
 
 func (node prListNode) pullRequest(viewerReviewRequested bool) PR {
 	pr := node.PR
+	if parents := node.BaseRef.parentOIDs(); len(parents) > 0 {
+		pr.BaseRefParents = parents
+	}
 	pr.Assignees, pr.Labels = node.Assignees.Nodes, node.Labels.Nodes
 	pr.CheckRollupState = node.StatusCheckRollup.State
 	pr.CheckRollupCounts = node.StatusCheckRollup.Contexts
@@ -414,7 +466,7 @@ func (c Client) SearchPRs(query, cursor string) (PRPage, error) {
 		return PRPage{}, err
 	}
 	query = strings.TrimSpace("repo:" + repoName + " is:pr " + query + " sort:updated-desc")
-	graphqlQuery := `query($searchQuery:String!,$pageSize:Int!,$after:String){viewer{login avatarUrl} search(query:$searchQuery,type:ISSUE_ADVANCED,first:$pageSize,after:$after){issueCount nodes{... on PullRequest{number url title state baseRefName baseRefOid headRefName headRefOid isDraft isCrossRepository mergeable mergeStateStatus reviewDecision updatedAt createdAt author{login avatarUrl} assignees(first:10){nodes{login avatarUrl}} reviewRequests(first:20){nodes{requestedReviewer{... on User{login avatarUrl}}}} labels(first:20){nodes{name color}} statusCheckRollup{state contexts{checkRunCountsByState{count state} statusContextCountsByState{count state}}}}} pageInfo{hasNextPage startCursor endCursor}}}`
+	graphqlQuery := `query($searchQuery:String!,$pageSize:Int!,$after:String){viewer{login avatarUrl} search(query:$searchQuery,type:ISSUE_ADVANCED,first:$pageSize,after:$after){issueCount nodes{... on PullRequest{` + prListNodeSelection + `}} pageInfo{hasNextPage startCursor endCursor}}}`
 	args := []string{"api", "graphql", "-F", "searchQuery=" + query, "-F", fmt.Sprintf("pageSize=%d", PRPageSize)}
 	if cursor != "" {
 		args = append(args, "-F", "after="+cursor)
@@ -456,6 +508,139 @@ func (c Client) SearchPRs(query, cursor string) (PRPage, error) {
 		prs = append(prs, node.pullRequest(false))
 	}
 	return PRPage{Repository: repoName, ViewerLogin: response.Data.Viewer.Login, PRs: prs, TotalCount: response.Data.Search.IssueCount, PageInfo: response.Data.Search.PageInfo}, nil
+}
+
+// ListOpenPRRefs fetches lightweight branch and commit metadata for open PRs
+// across pages (up to maxOpenPRRefPages * 100 PRs) so stack ancestry can be
+// resolved even when parent PRs sit on unloaded search pages.
+func (c Client) ListOpenPRRefs() ([]PR, error) {
+	repoName, err := c.repositoryName()
+	if err != nil {
+		return nil, err
+	}
+	owner, name, ok := strings.Cut(repoName, "/")
+	if !ok {
+		return nil, fmt.Errorf("invalid repository %q", repoName)
+	}
+	const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC},after:$after){nodes{number state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isCrossRepository} pageInfo{hasNextPage endCursor}}}}`
+	var prs []PR
+	after := ""
+	for range maxOpenPRRefPages {
+		args := []string{"api", "graphql", "-F", "owner=" + owner, "-F", "name=" + name}
+		if after != "" {
+			args = append(args, "-F", "after="+after)
+		}
+		args = append(args, "-f", "query="+query)
+		out, err := c.run(args...)
+		if err != nil {
+			return nil, commandError("gh api graphql open PR refs", out, err)
+		}
+		var page struct {
+			Data struct {
+				Repository struct {
+					PullRequests struct {
+						Nodes []struct {
+							PR
+							BaseRef *baseRefNode `json:"baseRef"`
+						} `json:"nodes"`
+						PageInfo PageInfo `json:"pageInfo"`
+					} `json:"pullRequests"`
+				} `json:"repository"`
+			} `json:"data"`
+			Errors []struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(out, &page); err != nil {
+			return nil, fmt.Errorf("decode open PR refs: %w", err)
+		}
+		if len(page.Errors) > 0 {
+			return nil, fmt.Errorf("query open PR refs: %s", page.Errors[0].Message)
+		}
+		connection := page.Data.Repository.PullRequests
+		for _, node := range connection.Nodes {
+			pr := node.PR
+			if pr.State == "" {
+				pr.State = "OPEN"
+			}
+			if parents := node.BaseRef.parentOIDs(); len(parents) > 0 {
+				pr.BaseRefParents = parents
+			}
+			prs = append(prs, pr)
+		}
+		if !connection.PageInfo.HasNextPage {
+			return prs, nil
+		}
+		if connection.PageInfo.EndCursor == "" {
+			return nil, errors.New("query open PR refs: missing next-page cursor")
+		}
+		if connection.PageInfo.EndCursor == after {
+			return nil, errors.New("query open PR refs: cursor did not advance")
+		}
+		after = connection.PageInfo.EndCursor
+	}
+	return prs, nil
+}
+
+// FindPRListRows loads the standard list-row fields for specific PR numbers in
+// batched GraphQL queries, used to supplement stack ancestors from unloaded pages.
+func (c Client) FindPRListRows(numbers []int) ([]PR, error) {
+	unique := make([]int, 0, len(numbers))
+	seen := make(map[int]bool, len(numbers))
+	for _, n := range numbers {
+		if n > 0 && !seen[n] {
+			seen[n] = true
+			unique = append(unique, n)
+		}
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	repoName, err := c.repositoryName()
+	if err != nil {
+		return nil, err
+	}
+	owner, name, ok := strings.Cut(repoName, "/")
+	if !ok {
+		return nil, fmt.Errorf("invalid repository %q", repoName)
+	}
+	prs := make([]PR, 0, len(unique))
+	for start := 0; start < len(unique); start += maxPRListRowBatch {
+		chunk := unique[start:min(start+maxPRListRowBatch, len(unique))]
+		var q strings.Builder
+		q.WriteString(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){`)
+		for i, n := range chunk {
+			if i > 0 {
+				q.WriteByte(' ')
+			}
+			q.WriteString(fmt.Sprintf("pr%d:pullRequest(number:%d){%s}", i, n, prListNodeSelection))
+		}
+		q.WriteString(`}}`)
+		out, err := c.run("api", "graphql", "-F", "owner="+owner, "-F", "name="+name, "-f", "query="+q.String())
+		if err != nil {
+			return nil, commandError("gh api graphql PR list rows", out, err)
+		}
+		var response struct {
+			Data struct {
+				Repository map[string]*prListNode `json:"repository"`
+			} `json:"data"`
+			Errors []struct {
+				Message string `json:"message"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(out, &response); err != nil {
+			return nil, fmt.Errorf("decode PR list rows: %w", err)
+		}
+		if len(response.Errors) > 0 {
+			return nil, fmt.Errorf("query PR list rows: %s", response.Errors[0].Message)
+		}
+		for i := range chunk {
+			if node := response.Data.Repository[fmt.Sprintf("pr%d", i)]; node != nil {
+				prs = append(prs, node.pullRequest(false))
+			}
+		}
+	}
+	return prs, nil
 }
 
 // FindChecks loads only the current head revision and its CI rollup.

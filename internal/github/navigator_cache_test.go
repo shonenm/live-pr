@@ -152,3 +152,31 @@ func TestSaveNavigatorCacheKeepsOtherProcessFetches(t *testing.T) {
 		t.Fatalf("save mutated the caller's cache: %+v", a)
 	}
 }
+
+func TestNavigatorCachePersistsAndPrunesStackAncestors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-prs.json")
+	cache := NewNavigatorCache()
+	cache.PRs = []PR{
+		{Number: 1898, Title: "feat"},
+		{Number: 1989, Title: "spec 2"},
+		{Number: 1984, Title: "spec 1"},
+		{Number: 9999, Title: "orphan"},
+	}
+	cache.SetView("All", []PR{{Number: 1898}}, 74, "2026-12-09T10:00:00Z")
+	cache.SetViewStacks("All", []PR{{Number: 1989}, {Number: 1984}}, map[int]int{1898: 1989})
+	cache.PrunePRs()
+	if len(cache.PRs) != 3 {
+		t.Fatalf("PrunePRs dropped stack ancestors or kept orphan: %#v", cache.PRs)
+	}
+	if err := SaveNavigatorCache(path, cache); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadNavigatorCache(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackPRs := got.ViewStackPRs("All")
+	if len(stackPRs) != 2 || stackPRs[0].Number != 1989 || stackPRs[1].Number != 1984 || got.Views["All"].StackParents[1898] != 1989 {
+		t.Fatalf("reloaded stack metadata = prs:%#v view:%#v", stackPRs, got.Views["All"])
+	}
+}

@@ -15,22 +15,35 @@ import (
 )
 
 type prListRefreshed struct {
-	generation uint64
-	key        string
-	appendPage bool
-	page       gh.PRPage
-	err        error
+	generation   uint64
+	key          string
+	appendPage   bool
+	page         gh.PRPage
+	stackPRs     []gh.PR
+	stackParents map[int]int
+	err          error
 	// fetchedAt is set when the page is another process's fetch taken from
 	// the shared navigator cache rather than a response from GitHub.
 	fetchedAt string
 }
 
+// prStacksResolved carries cross-page stack ancestors and git-resolved parent
+// links computed off the Update goroutine after a PR list page loads.
+type prStacksResolved struct {
+	generation   uint64
+	key          string
+	stackPRs     []gh.PR
+	stackParents map[int]int
+}
+
 // viewPolled is a view the poll-lock holder fetched for the shared cache.
 type viewPolled struct {
-	view prView
-	name string
-	page gh.PRPage
-	err  error
+	view         prView
+	name         string
+	page         gh.PRPage
+	stackPRs     []gh.PR
+	stackParents map[int]int
+	err          error
 }
 
 // navigatorWatchTick checks the shared navigator cache for a write by another
