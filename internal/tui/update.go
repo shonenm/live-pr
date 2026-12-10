@@ -50,7 +50,7 @@ func reservedReviewKey(msg tea.Msg) bool {
 // remoteCommentBusy stalled, and the CI polling chain died.
 func asyncCompletion(msg tea.Msg) bool {
 	switch msg.(type) {
-	case prListRefreshed, currentBranchPRLoaded, prPreviewDue, prPreviewLoaded,
+	case prListRefreshed, prStacksResolved, currentBranchPRLoaded, prPreviewDue, prPreviewLoaded,
 		remoteRefsLoaded, remoteCommitsLoaded, remoteConflictsLoaded, remoteFilesLoaded,
 		githubMetadataRefreshed, githubConversationRefreshed, publishDone, reviewSubmitted, remoteCommentDone,
 		outboxFlushed,
@@ -145,6 +145,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case prListRefreshed:
 		next, cmd := m.handlePRListRefreshed(msg)
+		return next, cmd
+	case prStacksResolved:
+		next, cmd := m.handlePRStacksResolved(msg)
 		return next, cmd
 	case currentBranchPRLoaded:
 		next, cmd := m.handleCurrentBranchPRLoaded(msg)

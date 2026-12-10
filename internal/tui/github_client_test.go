@@ -19,6 +19,8 @@ import (
 // zero values, so the fake doubles as a safe no-op client for testModel.
 type fakeGH struct {
 	searchPRs          func(query, cursor string) (gh.PRPage, error)
+	listOpenPRRefs     func() ([]gh.PR, error)
+	findPRListRows     func(numbers []int) ([]gh.PR, error)
 	findForHead        func(head string) (gh.PR, error)
 	findPreview        func(number int) (gh.PR, error)
 	findChecks         func(number int) (gh.PR, error)
@@ -40,6 +42,20 @@ func (f *fakeGH) SearchPRs(query, cursor string) (gh.PRPage, error) {
 		return f.searchPRs(query, cursor)
 	}
 	return gh.PRPage{}, nil
+}
+
+func (f *fakeGH) ListOpenPRRefs() ([]gh.PR, error) {
+	if f.listOpenPRRefs != nil {
+		return f.listOpenPRRefs()
+	}
+	return nil, nil
+}
+
+func (f *fakeGH) FindPRListRows(numbers []int) ([]gh.PR, error) {
+	if f.findPRListRows != nil {
+		return f.findPRListRows(numbers)
+	}
+	return nil, nil
 }
 
 func (f *fakeGH) FindForHead(head string) (gh.PR, error) {

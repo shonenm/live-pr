@@ -897,3 +897,62 @@ func TestDefaultBaseFallbackOrder(t *testing.T) {
 		t.Fatalf("origin/HEAD set = %q, want origin/develop", got)
 	}
 }
+
+func TestExistingCommitsAndCommitAncestors(t *testing.T) {
+	run := gitRepo(t)
+	run("init", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	run("commit", "--allow-empty", "-m", "root")
+	mainBase, err := Revision("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run("switch", "-c", "spec-1")
+	run("commit", "--allow-empty", "-m", "spec 1")
+	spec1OID, err := Revision("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run("switch", "-c", "spec-2")
+	run("commit", "--allow-empty", "-m", "spec 2")
+	spec2OID, err := Revision("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run("switch", "main")
+	run("commit", "--allow-empty", "-m", "main advance")
+	mainHead, err := Revision("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Synthetic merge branch combining main and spec-2.
+	run("switch", "-c", "feat-stack-base", "main")
+	run("merge", "--no-ff", "--no-edit", "spec-2")
+	stackBaseOID, err := Revision("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missingOID := strings.Repeat("0", 40)
+	existing, err := ExistingCommits([]string{mainBase, spec1OID, spec2OID, stackBaseOID, missingOID, "not-an-oid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !existing[spec1OID] || !existing[spec2OID] || !existing[stackBaseOID] || existing[missingOID] || existing["not-an-oid"] {
+		t.Fatalf("ExistingCommits = %#v", existing)
+	}
+
+	ancestors, err := CommitAncestors(stackBaseOID, []string{mainHead}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{stackBaseOID, spec2OID, spec1OID}
+	if !reflect.DeepEqual(ancestors, want) {
+		t.Fatalf("CommitAncestors = %#v, want %#v", ancestors, want)
+	}
+}

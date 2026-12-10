@@ -188,6 +188,8 @@ type detailContent struct {
 
 type prPageState struct {
 	prs                             []gh.PR
+	stackPRs                        []gh.PR     // ancestor PRs pulled from unloaded pages to complete stacks
+	stackParents                    map[int]int // child PR number -> parent PR number resolved via git reachability
 	total                           int
 	endCursor                       string
 	hasNext, loaded, fresh, loading bool
@@ -279,6 +281,8 @@ func (it conversationItem) compactActivity() bool {
 // tests.
 type githubClient interface {
 	SearchPRs(query, cursor string) (gh.PRPage, error)
+	ListOpenPRRefs() ([]gh.PR, error)
+	FindPRListRows(numbers []int) ([]gh.PR, error)
 	FindForHead(head string) (gh.PR, error)
 	FindPreview(number int) (gh.PR, error)
 	FindChecks(number int) (gh.PR, error)
@@ -307,6 +311,7 @@ type Model struct {
 	cacheWrites               *cacheWrites
 	client                    githubClient
 	checkoutHead              func(branch string) error
+	resolveStackGit           stackGitResolver
 	screen                    screen
 	root                      string
 	repository                string
@@ -478,6 +483,7 @@ func New(version string, opts ...Option) (Model, error) {
 		pollTimers:      &pollTimers{},
 		poller:          &pollLock{},
 		checkoutHead:    git.CheckoutPullHead,
+		resolveStackGit: resolveStackParentsGit,
 		screen:          prListScreen,
 		version:         version,
 		options:         opts,
