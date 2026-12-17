@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/shonenm/live-pr/v2/internal/embeddedterm"
@@ -131,5 +132,65 @@ func TestOpenRemoteDoesNotResolveBaseSynchronously(t *testing.T) {
 	_ = m.openRemote(gh.PR{Number: 8, BaseRefName: "main", BaseRefOID: "0123abc", HeadRefName: "feature"})
 	if m.detailView.base != "main" || m.detailView.diffBase != "0123abc" {
 		t.Fatalf("OID placeholders = base:%q diffBase:%q", m.detailView.base, m.detailView.diffBase)
+	}
+}
+
+// A cached start uses the listed OIDs without the network; the fetch that
+// confirms them keeps that reviewer, and a cached result after the fetch is
+// ignored.
+func TestCachedRemoteRefsStartReviewBeforeFetch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("embedded PTY is not supported on Windows")
+	}
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-b", "main"},
+		{"-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "base"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := strings.TrimSpace(string(out))
+	t.Chdir(dir)
+
+	if cmd := cachedRemoteRefs(gh.PR{Number: 3, BaseRefName: "main", BaseRefOID: oid, HeadRefOID: strings.Repeat("0", 40)}, 1); cmd == nil || cmd() != nil {
+		t.Fatal("a head missing locally must wait for the fetch")
+	}
+	msg, ok := cachedRemoteRefs(gh.PR{Number: 3, BaseRefName: "main", BaseRefOID: oid, HeadRefOID: oid}, 1)().(remoteRefsLoaded)
+	if !ok || !msg.cached || msg.headOID != oid || msg.diffBase != oid {
+		t.Fatalf("cached refs = %+v", msg)
+	}
+
+	m := testModel()
+	m.root, m.diffCommand = dir, "cat"
+	m.remote, m.refreshing, m.targetGeneration = true, true, 1
+	m.cache.PR = &gh.PR{Number: 3}
+	defer m.close()
+	u, _ := m.Update(msg)
+	m = u.(Model)
+	started := m.diffTerminal
+	if started == nil {
+		t.Fatal("cached refs did not build the reviewer")
+	}
+	fetched := msg
+	fetched.cached, fetched.headRef = false, "refs/live-pr/pulls/3/head"
+	u, _ = m.Update(fetched)
+	m = u.(Model)
+	if m.diffTerminal != started {
+		t.Fatal("the confirming fetch restarted the reviewer")
+	}
+	stale := msg
+	stale.headOID, stale.headRef = strings.Repeat("1", 40), strings.Repeat("1", 40)
+	u, _ = m.Update(stale)
+	m = u.(Model)
+	if m.diffTerminal != started || m.detailView.headRev != oid {
+		t.Fatal("a cached result after the fetch replaced the reviewer")
 	}
 }
