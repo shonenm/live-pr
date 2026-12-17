@@ -83,7 +83,10 @@ type remoteRefsLoaded struct {
 	headOID    string
 	base       string
 	diffBase   string
-	err        error
+	// cached marks refs resolved from the listed OIDs without fetching. The
+	// fetch result that follows still decides the snapshot check.
+	cached bool
+	err    error
 }
 
 type remoteCommitsLoaded struct {

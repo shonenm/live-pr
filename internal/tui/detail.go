@@ -322,10 +322,16 @@ func (m *Model) replaceReviewTerminal(sha, prURL string) {
 	if sha != "" {
 		command = m.diffCommitCommand
 	}
+	env := embeddedterm.Environment(m.detailView.reviewRange, m.detailView.diffBase, m.detailView.head, m.detailView.headRev, prURL, sha, m.detailView.reviewedMarksPath)
+	// The fetch confirming the refs a cached start already used keeps the
+	// running reviewer instead of restarting Neovim.
+	if m.diffTerminal.Available() && m.diffTerminal.Matches(command, env) {
+		return
+	}
 	if m.diffTerminal != nil {
 		m.diffTerminal.Close()
 	}
-	m.diffTerminal = embeddedterm.New(command, m.root, embeddedterm.Environment(m.detailView.reviewRange, m.detailView.diffBase, m.detailView.head, m.detailView.headRev, prURL, sha, m.detailView.reviewedMarksPath))
+	m.diffTerminal = embeddedterm.New(command, m.root, env)
 }
 
 func (m *Model) restartReview(sha, prURL string) tea.Cmd {
