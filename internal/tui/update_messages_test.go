@@ -664,55 +664,38 @@ func TestConflictDisplayPreservesGitFilesAndUnavailableState(t *testing.T) {
 	}
 }
 
-func TestRemoteSectionsStartPreparedTerminalAfterEveryCompletionOrder(t *testing.T) {
+func TestRemoteRefsStartTerminalBeforeSections(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("embedded PTY is not supported on Windows")
 	}
-	permutations := [][]string{
-		{"commits", "conflicts", "files"},
-		{"commits", "files", "conflicts"},
-		{"conflicts", "commits", "files"},
-		{"conflicts", "files", "commits"},
-		{"files", "commits", "conflicts"},
-		{"files", "conflicts", "commits"},
+	m := testModel()
+	m.root, m.diffCommand = t.TempDir(), "cat"
+	m.remote, m.refreshing, m.targetGeneration = true, true, 5
+	m.cache.PR = &gh.PR{Number: 12, HeadRefOID: "head"}
+	m.remoteRefreshGeneration, m.remoteRefreshMetadataOID = 5, "head"
+
+	u, _ := m.Update(remoteRefsLoaded{generation: 5, number: 12, headRef: "refs/live-pr/12", headOID: "head", base: "main", diffBase: "base"})
+	m = u.(Model)
+	defer m.close()
+	if m.diffTerminal == nil || strings.Contains(m.diffTerminal.View(80, 5), "Starting CodeDiff") {
+		t.Fatal("the reviewer waited for the commit, file, and conflict scans")
 	}
-	for _, order := range permutations {
-		t.Run(strings.Join(order, "-"), func(t *testing.T) {
-			m := testModel()
-			m.root, m.diffCommand = t.TempDir(), "cat"
-			m.remote, m.refreshing, m.targetGeneration = true, true, 5
-			m.cache.PR = &gh.PR{Number: 12, HeadRefOID: "head"}
-			m.remoteRefreshGeneration, m.remoteRefreshMetadataOID = 5, "head"
-
-			u, _ := m.Update(remoteRefsLoaded{generation: 5, number: 12, headRef: "refs/live-pr/12", headOID: "head", base: "main", diffBase: "base"})
-			m = u.(Model)
-			defer m.close()
-			if m.diffTerminal == nil || !strings.Contains(m.diffTerminal.View(80, 5), "Starting CodeDiff") {
-				t.Fatalf("prepared terminal = %v view %q", m.diffTerminal != nil, m.diffTerminal.View(80, 5))
-			}
-
-			for i, section := range order {
-				switch section {
-				case "commits":
-					u, _ = m.Update(remoteCommitsLoaded{generation: 5, number: 12, commits: []git.Commit{{SHA: "abc"}}})
-				case "conflicts":
-					u, _ = m.Update(remoteConflictsLoaded{generation: 5, number: 12, readiness: git.MergeReadiness{Behind: 2}})
-				case "files":
-					u, _ = m.Update(remoteFilesLoaded{generation: 5, number: 12, files: []git.ChangedFile{{Path: "a.go"}}})
-				}
-				m = u.(Model)
-				starting := strings.Contains(m.diffTerminal.View(80, 5), "Starting CodeDiff")
-				if i < len(order)-1 && !starting {
-					t.Fatalf("terminal started after %d sections in order %v", i+1, order)
-				}
-				if i == len(order)-1 && starting {
-					t.Fatalf("terminal did not start after final section in order %v", order)
-				}
-			}
-			if cmd := m.diffTerminal.Init(); cmd != nil {
-				t.Fatal("terminal startup was not idempotently completed")
-			}
-		})
+	if m.remoteSectionsPending != 3 || !m.refreshing {
+		t.Fatalf("sections still load after the reviewer: pending=%d refreshing=%v", m.remoteSectionsPending, m.refreshing)
+	}
+	for _, msg := range []tea.Msg{
+		remoteCommitsLoaded{generation: 5, number: 12, commits: []git.Commit{{SHA: "abc"}}},
+		remoteConflictsLoaded{generation: 5, number: 12, readiness: git.MergeReadiness{Behind: 2}},
+		remoteFilesLoaded{generation: 5, number: 12, files: []git.ChangedFile{{Path: "a.go"}}},
+	} {
+		u, _ = m.Update(msg)
+		m = u.(Model)
+	}
+	if m.refreshing || m.remoteSectionsPending != 0 {
+		t.Fatalf("sections did not complete: pending=%d refreshing=%v", m.remoteSectionsPending, m.refreshing)
+	}
+	if cmd := m.diffTerminal.Init(); cmd != nil {
+		t.Fatal("terminal startup was not idempotently completed")
 	}
 }
 
@@ -762,8 +745,8 @@ func TestRemoteSectionErrorsCompleteAndPreserveCachedData(t *testing.T) {
 		u, _ := m.Update(msg)
 		m = u.(Model)
 	}
-	if m.refreshing || m.remoteSectionsPending != 0 || strings.Contains(m.diffTerminal.View(80, 5), "Starting CodeDiff") {
-		t.Fatalf("error lifecycle incomplete: refreshing=%v pending=%d view=%q", m.refreshing, m.remoteSectionsPending, m.diffTerminal.View(80, 5))
+	if m.refreshing || m.remoteSectionsPending != 0 {
+		t.Fatalf("error lifecycle incomplete: refreshing=%v pending=%d", m.refreshing, m.remoteSectionsPending)
 	}
 	if m.detailView.commits[0].SHA != "cached" || m.detailView.files[0].Path != "cached.go" || m.detailView.mergeReadiness.Behind != 7 || m.detailView.mergeReadinessErr == nil {
 		t.Fatalf("errors replaced cached data: commits=%#v files=%#v readiness=%#v err=%v", m.detailView.commits, m.detailView.files, m.detailView.mergeReadiness, m.detailView.mergeReadinessErr)
