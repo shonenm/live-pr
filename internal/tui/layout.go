@@ -109,7 +109,9 @@ func (m *Model) layout() {
 		m.detail.SetWidth(detailW)
 		m.detail.SetHeight(bodyH)
 	}
-	if m.diffTerminal != nil {
+	// A hidden review side keeps the reviewer at its last size: shrinking
+	// Neovim to the placeholder width collapses its windows for good.
+	if m.diffTerminal != nil && rightPaneW > 0 {
 		m.diffTerminal.Resize(detailW, bodyH)
 	}
 }
