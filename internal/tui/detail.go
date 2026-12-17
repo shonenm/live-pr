@@ -433,7 +433,7 @@ func (m Model) renderReviewPane() string {
 		title, content := "Review", m.detail.View()
 		width := m.detail.Width() + paneChromeW
 		height := m.detail.Height() + paneChromeH
-		if m.detailView.reviewWide {
+		if m.singleSide() {
 			width = m.w
 			height = max(3, m.h-m.headerHeight()-footerLines)
 		}
