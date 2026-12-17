@@ -725,6 +725,19 @@ func TestBaseResolvedAppliesOnlyCurrentGeneration(t *testing.T) {
 	}
 }
 
+func TestBaseResolvedKeepsFullWidthReview(t *testing.T) {
+	m := testModel()
+	m.targetGeneration = 3
+	m.detailView.base, m.detailView.diffBase, m.detailView.headRev, m.detailView.reviewRange = "main", "old-base", "HEAD", "old-base"
+	m.detailView.focus, m.detailView.reviewWide = focusReview, true
+
+	u, _ := m.Update(baseResolved{generation: 3, base: "main", diffBase: "new-base", headRev: "HEAD", reviewRange: "new-base"})
+	m = u.(Model)
+	if m.detailView.focus != focusReview || !m.detailView.reviewWide {
+		t.Fatalf("a reload undid Shift+Tab: focus=%v reviewWide=%v", m.detailView.focus, m.detailView.reviewWide)
+	}
+}
+
 func TestRefreshPreservesCheckoutPollingAndLiveTarget(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	m := testModel()

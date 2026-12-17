@@ -337,7 +337,6 @@ func (m *Model) replaceReviewTerminal(sha, prURL string) {
 func (m *Model) restartReview(sha, prURL string) tea.Cmd {
 	m.detailView.reviewSHA = sha
 	m.replaceReviewTerminal(sha, prURL)
-	m.detailView.focus = focusConversation
 	m.layout()
 	if m.diffTerminal != nil {
 		return m.diffTerminal.Init()
