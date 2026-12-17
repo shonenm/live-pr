@@ -118,6 +118,9 @@ min_pane_width = 60
 [list]
 split_ratio = 50             # list : preview width on the PR list screen (default 45)
 
+[layout]
+min_split_width = 100        # narrower windows show one side at full width; Tab switches (default 100)
+
 [merge]
 methods = ["squash", "merge", "rebase"] # display order; first is selected by default
 

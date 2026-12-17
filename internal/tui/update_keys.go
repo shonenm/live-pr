@@ -57,6 +57,10 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, cmd
 	}
 	switch {
+	case key.Matches(msg, m.keys.Focus) && m.narrow():
+		m.prList.previewShown = !m.prList.previewShown
+		m.layout()
+		return m, m.sync()
 	case key.Matches(msg, m.keys.Filter):
 		m.prList.filterBeforeEdit, m.prList.filterSelectionBeforeEdit, m.prList.filterEditing = m.prList.filterQuery, m.prList.selectedPRNumber(), true
 		return m, nil
