@@ -401,6 +401,7 @@ type Model struct {
 	diffCommitCommand string
 	diffSplitRatio    int
 	diffMinPaneWidth  int
+	minSplitWidth     int
 	listSplitRatio    int
 	diffTerminal      *embeddedterm.Terminal
 
@@ -532,6 +533,7 @@ func New(version string, opts ...Option) (Model, error) {
 		diffCommitCommand: cfg.CommitReviewCommand(),
 		diffSplitRatio:    cfg.Diff.SplitRatio,
 		diffMinPaneWidth:  cfg.Diff.MinPaneWidth,
+		minSplitWidth:     cfg.Layout.MinSplitWidth,
 		listSplitRatio:    cfg.List.SplitRatio,
 		mergeMethods:      configuredMergeMethods(cfg.Merge.Methods),
 		ciCommand:         cfg.CI.Command,
@@ -1137,7 +1139,7 @@ func (m *Model) syncPRListScreen(start tea.Cmd) tea.Cmd {
 		&m.keys.NextView:     true,
 		&m.keys.Filter:       true,
 		&m.keys.ToggleStack:  stacked,
-		&m.keys.Focus:        false,
+		&m.keys.Focus:        m.narrow(),
 		&m.keys.FocusRight:   false,
 		&m.keys.Commits:      false,
 		&m.keys.Conflicts:    false,

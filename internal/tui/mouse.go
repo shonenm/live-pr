@@ -40,7 +40,7 @@ func wheelDelta(msg tea.MouseWheelMsg) int {
 
 func (m Model) handlePRListMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 	mouse := msg.Mouse()
-	listPaneW := m.list.Width() + paneChromeW
+	listPaneW := m.prListPaneWidth()
 	contentTop := m.headerHeight() + 1 // header rows plus the pane's top border
 	switch msg := msg.(type) {
 	case tea.MouseWheelMsg:
@@ -115,8 +115,8 @@ func (m Model) handleDetailMouse(msg tea.MouseMsg) (Model, tea.Cmd) {
 	}
 	// Wide mode shows only the focused side, so the other pane has no
 	// clickable region at all.
-	conversationVisible := !m.detailView.reviewWide || m.detailView.focus == focusConversation
-	reviewVisible := !m.detailView.reviewWide || m.detailView.focus != focusConversation
+	conversationVisible := !m.singleSide() || m.detailView.focus == focusConversation
+	reviewVisible := !m.singleSide() || m.detailView.focus != focusConversation
 	leftPaneW := 0
 	if conversationVisible {
 		leftPaneW = m.list.Width() + paneChromeW

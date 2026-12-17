@@ -47,6 +47,9 @@ type Config struct {
 	// List controls the PR list screen.
 	List ListConfig `toml:"list"`
 
+	// Layout controls how both screens split the window.
+	Layout LayoutConfig `toml:"layout"`
+
 	// Merge controls the merge confirmation picker.
 	Merge MergeConfig `toml:"merge"`
 
@@ -134,6 +137,14 @@ type ListConfig struct {
 	SplitRatio int `toml:"split_ratio"`
 }
 
+// LayoutConfig customizes how the screens split the window.
+type LayoutConfig struct {
+	// MinSplitWidth is the narrowest window, in columns, that shows two panes
+	// side by side. Below it the list and detail screens show one side at
+	// full width, and Tab switches sides.
+	MinSplitWidth int `toml:"min_split_width"`
+}
+
 // MergeConfig customizes the merge confirmation picker.
 type MergeConfig struct {
 	// Methods lists merge, squash, and rebase in display order. The first
@@ -203,9 +214,10 @@ func Default() Config {
 			SplitRatio:   52,
 			MinPaneWidth: 24,
 		},
-		List:  ListConfig{SplitRatio: 45},
-		Merge: MergeConfig{Methods: []string{"merge", "squash", "rebase"}},
-		Views: DefaultViews(),
+		List:   ListConfig{SplitRatio: 45},
+		Layout: LayoutConfig{MinSplitWidth: 100},
+		Merge:  MergeConfig{Methods: []string{"merge", "squash", "rebase"}},
+		Views:  DefaultViews(),
 	}
 }
 
@@ -278,6 +290,9 @@ func Load(repoRoot string) (Config, error) {
 	}
 	if cfg.Diff.MinPaneWidth <= 0 {
 		cfg.Diff.MinPaneWidth = Default().Diff.MinPaneWidth
+	}
+	if cfg.Layout.MinSplitWidth <= 0 {
+		cfg.Layout.MinSplitWidth = Default().Layout.MinSplitWidth
 	}
 	if cfg.List.SplitRatio <= 0 || cfg.List.SplitRatio >= 100 {
 		cfg.List.SplitRatio = Default().List.SplitRatio

@@ -18,6 +18,7 @@ the descriptive state, including behind-base and hook requirements.
 | `/` | filter (server-side search; `ci:` and `merge:` filter locally), `Enter` to apply |
 | `Space` | collapse / expand a PR stack |
 | `Enter` | open the selected PR |
+| `Tab` | in a window narrower than `layout.min_split_width`: switch between the list and the preview |
 | `o` | open the PR on GitHub (copies the URL to the clipboard when no browser is available, e.g. over SSH) |
 | `y` | copy the PR URL to the clipboard |
 | `s` | change PR status (Close / Reopen / Draft) |
@@ -34,7 +35,7 @@ the descriptive state, including behind-base and hook requirements.
 | Key | Action |
 | --- | --- |
 | `Tab` | move focus between conversation and review pane |
-| `Shift+Tab` | toggle the focused pane full width |
+| `Shift+Tab` | toggle the focused pane full width (a window narrower than `layout.min_split_width` always shows only the focused pane) |
 | `l` | focus the review pane |
 | `j` / `k` | scroll the conversation one line (the selection follows once its card leaves the screen, and steps at either end); move the selection in the commits / conflicts / checks views; scroll the review pane |
 | `c` / `f` / `i` | commits / conflicts / CI checks view (`Esc` back to conversation) |
