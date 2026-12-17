@@ -552,7 +552,23 @@ func fetchRemotePR(client githubClient, pr gh.PR, generation uint64) tea.Cmd {
 	}
 	// No CI poll here: the preview above already carries statusCheckRollup,
 	// and the conversation result starts the poll timer.
-	return tea.Batch(metadata, fetchConversation(client, pr.Number, generation), refs)
+	return tea.Batch(metadata, fetchConversation(client, pr.Number, generation), refs, cachedRemoteRefs(pr, generation))
+}
+
+// cachedRemoteRefs starts the review from the listed head and base when both
+// commits are already local, so the reviewer does not wait on the network
+// fetch. Without them it delivers nothing and the fetch result starts it.
+func cachedRemoteRefs(pr gh.PR, generation uint64) tea.Cmd {
+	if pr.HeadRefOID == "" || pr.BaseRefOID == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		existing, err := git.ExistingCommits([]string{pr.HeadRefOID, pr.BaseRefOID})
+		if err != nil || !existing[pr.HeadRefOID] || !existing[pr.BaseRefOID] {
+			return nil
+		}
+		return remoteRefsLoaded{generation: generation, number: pr.Number, prURL: pr.URL, headRef: pr.HeadRefOID, headOID: pr.HeadRefOID, base: git.ResolveBase(pr.BaseRefName), diffBase: pr.BaseRefOID, cached: true}
+	}
 }
 
 func fetchRemoteCommits(number int, generation uint64, diffBase, headRef string) tea.Cmd {

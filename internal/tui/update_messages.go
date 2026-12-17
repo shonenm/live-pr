@@ -703,13 +703,20 @@ func (m Model) handleRemoteRefsLoaded(msg remoteRefsLoaded) (Model, tea.Cmd) {
 		m.remoteRefreshGeneration = msg.generation
 		m.remoteRefreshMetadataOID, m.remoteRefreshReferenceOID = "", ""
 	}
-	m.remoteRefreshReferenceOID = msg.headOID
-	if err := remoteSnapshotError(m.remoteRefreshMetadataOID, m.remoteRefreshReferenceOID); err != nil {
-		m.targetGeneration++
-		m.refreshing = false
-		m.status = err.Error()
-		m.githubStatus = "GitHub: PR changed during refresh · retry required"
-		return m, m.sync()
+	if msg.cached {
+		// The fetched refs already landed; the listed OIDs can only be older.
+		if m.remoteRefreshReferenceOID != "" {
+			return m, nil
+		}
+	} else {
+		m.remoteRefreshReferenceOID = msg.headOID
+		if err := remoteSnapshotError(m.remoteRefreshMetadataOID, m.remoteRefreshReferenceOID); err != nil {
+			m.targetGeneration++
+			m.refreshing = false
+			m.status = err.Error()
+			m.githubStatus = "GitHub: PR changed during refresh · retry required"
+			return m, m.sync()
+		}
 	}
 	// CodeDiff's default command diffs LIVE_PR_RANGE. After checkout that is
 	// baseOID...headOID; keep the remote path on the same SHAs instead of the
