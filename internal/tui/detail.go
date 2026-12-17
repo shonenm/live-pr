@@ -337,7 +337,6 @@ func (m *Model) replaceReviewTerminal(sha, prURL string) {
 func (m *Model) restartReview(sha, prURL string) tea.Cmd {
 	m.detailView.reviewSHA = sha
 	m.replaceReviewTerminal(sha, prURL)
-	m.detailView.focus = focusConversation
 	m.layout()
 	if m.diffTerminal != nil {
 		return m.diffTerminal.Init()
@@ -434,7 +433,7 @@ func (m Model) renderReviewPane() string {
 		title, content := "Review", m.detail.View()
 		width := m.detail.Width() + paneChromeW
 		height := m.detail.Height() + paneChromeH
-		if m.detailView.reviewWide {
+		if m.singleSide() {
 			width = m.w
 			height = max(3, m.h-m.headerHeight()-footerLines)
 		}

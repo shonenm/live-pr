@@ -123,6 +123,12 @@ func (m Model) baseContent() string {
 		listPane := renderPane(listTitle, m.list.View(), m.list.Width()+paneChromeW, m.list.Height()+paneChromeH, true)
 		previewPane := renderPane(previewTitle, m.detail.View(), m.detail.Width()+paneChromeW, m.detail.Height()+paneChromeH, false)
 		body := lipgloss.JoinHorizontal(lipgloss.Top, listPane, previewPane)
+		if m.narrow() {
+			body = listPane
+			if m.prList.previewShown {
+				body = previewPane
+			}
+		}
 		view = lipgloss.JoinVertical(lipgloss.Left, m.renderPRListHeader(), body, m.renderFooter())
 	} else {
 		leftTitle := "Conversation"
@@ -142,10 +148,10 @@ func (m Model) baseContent() string {
 		// the review pane, so it counts as the review side — matching
 		// layout's conversationWide test keeps the sizes and the render in
 		// step when Tab or l moves focus while wide.
-		if m.detailView.reviewWide && m.detailView.focus != focusConversation {
+		if m.singleSide() && m.detailView.focus != focusConversation {
 			body := m.renderReviewPane()
 			view = lipgloss.JoinVertical(lipgloss.Left, m.renderHeader(), body, m.renderFooter())
-		} else if m.detailView.reviewWide {
+		} else if m.singleSide() {
 			leftContent := m.list.View()
 			if m.detailView.active == conversationTab {
 				leftContent = lipgloss.JoinVertical(lipgloss.Left, leftContent, m.conversationCounts())
@@ -430,7 +436,11 @@ func (m Model) footerContent() string {
 		return stGreenF.Render(safeText(m.notice)) + "  " + m.keyHelp()
 	}
 	if m.detailView.focus == focusReview {
-		hint := stMuted.Render("Review focused · Tab conversation · Shift+Tab full width · q quit")
+		hint := "Review focused · Tab conversation · Shift+Tab full width · q quit"
+		if m.narrow() {
+			hint = "Review focused · Tab conversation · q quit"
+		}
+		hint = stMuted.Render(hint)
 		if m.githubStatus != "" {
 			return stMuted.Render(safeText(m.githubStatus)) + "  " + hint
 		}

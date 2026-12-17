@@ -15,6 +15,38 @@ const (
 	prListPaneRatio = 45
 )
 
+// narrow reports a window below layout.min_split_width, where both screens
+// show one side at full width.
+func (m Model) narrow() bool { return m.w < m.minSplitWidth }
+
+// singleSide reports whether the detail screen shows only the focused side:
+// Shift+Tab asked for it, or the window is too narrow for two.
+func (m Model) singleSide() bool { return m.detailView.reviewWide || m.narrow() }
+
+// prListPaneWidth is the PR list pane's outer width: the whole window, or 0
+// when a narrow window shows the preview instead.
+func (m Model) prListPaneWidth() int {
+	if m.narrow() {
+		if m.prList.previewShown {
+			return 0
+		}
+		return m.w
+	}
+	ratio := m.listSplitRatio
+	if ratio <= 0 {
+		ratio = prListPaneRatio
+	}
+	listPaneW := max(4, m.w*ratio/100)
+	minPaneW := max(14, m.diffMinPaneWidth)
+	if listPaneW < minPaneW {
+		listPaneW = minPaneW
+	}
+	if m.w-listPaneW < minPaneW {
+		listPaneW = max(minPaneW, m.w-minPaneW)
+	}
+	return listPaneW
+}
+
 func (m *Model) layout() {
 	if m.w <= 0 || m.h <= 0 {
 		return
@@ -24,18 +56,7 @@ func (m *Model) layout() {
 		// The list screen has its own ratio: diff.split_ratio shapes the
 		// detail screen's conversation/review split, and a narrow reviewer
 		// setting must not squeeze the PR list too.
-		ratio := m.listSplitRatio
-		if ratio <= 0 {
-			ratio = prListPaneRatio
-		}
-		listPaneW := max(4, m.w*ratio/100)
-		minPaneW := max(14, m.diffMinPaneWidth)
-		if listPaneW < minPaneW {
-			listPaneW = minPaneW
-		}
-		if m.w-listPaneW < minPaneW {
-			listPaneW = max(minPaneW, m.w-minPaneW)
-		}
+		listPaneW := m.prListPaneWidth()
 		listW := max(4, listPaneW-paneChromeW)
 		detailW := max(4, m.w-listPaneW-paneChromeW)
 		if !m.ready {
@@ -62,10 +83,10 @@ func (m *Model) layout() {
 		minPaneW = max(8, m.w/2)
 	}
 	var leftPaneW, rightPaneW int
-	conversationWide := m.detailView.reviewWide && m.detailView.focus == focusConversation
+	conversationWide := m.singleSide() && m.detailView.focus == focusConversation
 	if conversationWide {
 		leftPaneW, rightPaneW = m.w, 0
-	} else if m.detailView.reviewWide {
+	} else if m.singleSide() {
 		leftPaneW, rightPaneW = 0, m.w
 	} else {
 		leftPaneW = max(minPaneW, m.w*ratio/100)
@@ -109,7 +130,9 @@ func (m *Model) layout() {
 		m.detail.SetWidth(detailW)
 		m.detail.SetHeight(bodyH)
 	}
-	if m.diffTerminal != nil {
+	// A hidden review side keeps the reviewer at its last size: shrinking
+	// Neovim to the placeholder width collapses its windows for good.
+	if m.diffTerminal != nil && rightPaneW > 0 {
 		m.diffTerminal.Resize(detailW, bodyH)
 	}
 }

@@ -30,6 +30,8 @@ import (
 // handlers included (a metadata refresh re-filters the list). Shared state
 // (views config, navigator, viewports, spinners) stays on Model.
 type prListModel struct {
+	// previewShown puts the preview in place of the list in a narrow window.
+	previewShown              bool
 	all                       []gh.PR
 	filtered                  []gh.PR
 	open                      []gh.PR
