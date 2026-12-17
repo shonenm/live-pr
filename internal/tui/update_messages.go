@@ -678,11 +678,7 @@ func (m *Model) finishRemoteSection() tea.Cmd {
 		m.remoteSectionsPending--
 	}
 	m.refreshing = m.remoteSectionsPending > 0
-	cmds := []tea.Cmd{m.sync()}
-	if !m.refreshing && m.diffTerminal != nil {
-		cmds = append(cmds, m.diffTerminal.Init())
-	}
-	return tea.Batch(cmds...)
+	return m.sync()
 }
 
 func (m Model) handleRemoteRefsLoaded(msg remoteRefsLoaded) (Model, tea.Cmd) {
@@ -731,7 +727,10 @@ func (m Model) handleRemoteRefsLoaded(msg remoteRefsLoaded) (Model, tea.Cmd) {
 	m.remoteSectionsPending = 3
 	m.replaceReviewTerminal(m.detailView.reviewSHA, msg.prURL)
 	m.layout()
-	return m, tea.Batch(fetchRemoteCommits(msg.number, msg.generation, msg.diffBase, msg.headRef), fetchRemoteConflicts(msg.number, msg.generation, msg.base, msg.headRef), fetchRemoteFiles(msg.number, msg.generation, msg.diffBase, msg.headRef), m.sync())
+	// The reviewer needs only the range, so it starts now instead of waiting
+	// for the commit, file, and conflict scans below; Init is a no-op for a
+	// reviewer the refs confirmed.
+	return m, tea.Batch(m.diffTerminal.Init(), fetchRemoteCommits(msg.number, msg.generation, msg.diffBase, msg.headRef), fetchRemoteConflicts(msg.number, msg.generation, msg.base, msg.headRef), fetchRemoteFiles(msg.number, msg.generation, msg.diffBase, msg.headRef), m.sync())
 }
 
 func (m Model) handleRemoteCommitsLoaded(msg remoteCommitsLoaded) (Model, tea.Cmd) {
