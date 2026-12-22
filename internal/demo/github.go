@@ -208,7 +208,7 @@ JSON
 list_json() {
   pr_data "$1"
   cat <<JSON
-{"number":$1,"url":"https://example.invalid/pull/$1","title":"$title","state":"$state","baseRefName":"main","headRefName":"$branch","headRefOid":"$oid","isDraft":$draft,"isCrossRepository":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","updatedAt":"2026-08-10T12:00:00Z","createdAt":"2026-08-10T10:00:00Z","author":{"login":"demo-user","avatarUrl":"https://avatars.githubusercontent.com/shonenm"},"assignees":{"nodes":[{"login":"demo-user"}]},"labels":{"nodes":[{"name":"demo","color":"1f6feb"}]},"reviewRequests":{"nodes":[]},"statusCheckRollup":{"state":"SUCCESS"}}
+{"number":$1,"url":"https://example.invalid/pull/$1","title":"$title","state":"$state","baseRefName":"main","headRefName":"$branch","headRefOid":"$oid","isDraft":$draft,"isCrossRepository":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","additions":24,"deletions":6,"changedFiles":3,"updatedAt":"2026-08-10T12:00:00Z","createdAt":"2026-08-10T10:00:00Z","author":{"login":"demo-user","avatarUrl":"https://avatars.githubusercontent.com/shonenm"},"assignees":{"nodes":[{"login":"demo-user"}]},"labels":{"nodes":[{"name":"demo","color":"1f6feb"}]},"reviewRequests":{"nodes":[]},"statusCheckRollup":{"state":"SUCCESS"}}
 JSON
 }
 
