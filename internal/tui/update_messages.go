@@ -26,10 +26,9 @@ func appendUniquePRs(existing, added []gh.PR) []gh.PR {
 		if i, ok := index[pr.Number]; ok {
 			// A list row is newer than the preview it replaces but lacks what
 			// only a preview loads: keep that until the preview is refetched.
-			// The checks are not kept, since the row's rollup is the newer.
+			// The checks and line counts are not kept, since the row's are newer.
 			if old := result[i]; old.PreviewLoaded && !pr.PreviewLoaded {
 				pr.Body, pr.Conversation, pr.CommentCount = old.Body, old.Conversation, old.CommentCount
-				pr.Additions, pr.Deletions, pr.ChangedFiles = old.Additions, old.Deletions, old.ChangedFiles
 				pr.CommitCount, pr.Commits, pr.ClosingIssues = old.CommitCount, old.Commits, old.ClosingIssues
 			}
 			result[i] = pr
@@ -187,7 +186,6 @@ func (m Model) handlePRStacksResolved(msg prStacksResolved) (Model, tea.Cmd) {
 		for i, pr := range merged {
 			if old, exists := prev[pr.Number]; exists && old.PreviewLoaded && !pr.PreviewLoaded {
 				pr.Body, pr.Conversation, pr.CommentCount = old.Body, old.Conversation, old.CommentCount
-				pr.Additions, pr.Deletions, pr.ChangedFiles = old.Additions, old.Deletions, old.ChangedFiles
 				pr.CommitCount, pr.Commits, pr.ClosingIssues = old.CommitCount, old.Commits, old.ClosingIssues
 				merged[i] = pr
 			}

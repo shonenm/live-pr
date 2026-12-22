@@ -219,6 +219,15 @@ func TestCIPollDoesNotRevertAMergedPR(t *testing.T) {
 	}
 }
 
+func TestListRowReplacesPreviewedLineCounts(t *testing.T) {
+	previewed := gh.PR{Number: 7, Body: "body", Additions: 1, Deletions: 1, ChangedFiles: 1, PreviewLoaded: true}
+	row := gh.PR{Number: 7, Additions: 20, Deletions: 5, ChangedFiles: 3}
+	got := appendUniquePRs([]gh.PR{previewed}, []gh.PR{row})[0]
+	if got.Additions != 20 || got.Deletions != 5 || got.ChangedFiles != 3 || got.Body != "body" {
+		t.Fatalf("merged row = %#v", got)
+	}
+}
+
 func TestClosedBranchPRLeavesTheOpenList(t *testing.T) {
 	m := testModel()
 	m.screen, m.prList.view, m.prList.state = prListScreen, allPRsView, openPRListState
