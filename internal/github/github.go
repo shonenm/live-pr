@@ -236,7 +236,7 @@ func (b *baseRefNode) parentOIDs() []string {
 
 const (
 	baseRefParentsSelection = `baseRef{target{... on Commit{parents(first:10){nodes{oid parents(first:5){nodes{oid}}}}}}}`
-	prListNodeSelection     = `number url title state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isDraft isCrossRepository mergeable mergeStateStatus reviewDecision updatedAt createdAt author{login avatarUrl} assignees(first:10){nodes{login avatarUrl}} reviewRequests(first:20){nodes{requestedReviewer{... on User{login avatarUrl}}}} labels(first:20){nodes{name color}} statusCheckRollup{state contexts{checkRunCountsByState{count state} statusContextCountsByState{count state}}}`
+	prListNodeSelection     = `number url title state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isDraft isCrossRepository mergeable mergeStateStatus reviewDecision additions deletions changedFiles updatedAt createdAt author{login avatarUrl} assignees(first:10){nodes{login avatarUrl}} reviewRequests(first:20){nodes{requestedReviewer{... on User{login avatarUrl}}}} labels(first:20){nodes{name color}} statusCheckRollup{state contexts{checkRunCountsByState{count state} statusContextCountsByState{count state}}}`
 	maxOpenPRRefPages       = 5
 	maxPRListRowBatch       = 25
 )
