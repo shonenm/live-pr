@@ -160,6 +160,21 @@ func TestRenderStillKinsokuWrapsProseBesideTable(t *testing.T) {
 	}
 }
 
+func TestWrapTextDropsTrailingSpacesPastTheWidth(t *testing.T) {
+	fits := strings.Repeat("あ", 13) + strings.Repeat("b", 22)
+	for name, test := range map[string]struct{ in, want string }{
+		"space past the width":        {fits + " ", fits},
+		"styled space past the width": {"\x1b[1m" + fits + "  \x1b[0m", fits},
+		"only spaces":                 {strings.Repeat(" ", 60), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := ansi.ReplaceAllString(WrapText(test.in, 48), ""); got != test.want {
+				t.Fatalf("WrapText = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestWrapTextFillsLinesAndRespectsKinsoku(t *testing.T) {
 	const width = 48
 	in := "これは日本語の長い文章です。句読点や「括弧」を含んだテキストが、端末幅に対してどこで折り返されるかを確認します。英語のsome long wordsも混ぜてみます。"
