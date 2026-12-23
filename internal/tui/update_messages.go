@@ -152,7 +152,7 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.applyPRFilters(selectedNumber)
 	cmds := []tea.Cmd{m.sync(), loadListAvatarColors(m.prList.generation, msg.page.PRs)}
 	if needStacks {
-		cmds = append(cmds, resolvePRStacks(m.client, m.resolveStackGit, m.prList.generation, msg.key, page.prs, m.defaultBranch, page.hasNext))
+		cmds = append(cmds, resolvePRStacks(m.client, m.resolveStackGit, m.prList.generation, msg.key, page.prs, m.defaultBranch, page.hasNext, m.searchingStacks()))
 	}
 	// A page taken from the shared cache is already in the file.
 	if cacheUpdated && msg.fetchedAt == "" {
@@ -202,6 +202,7 @@ func (m Model) handlePRStacksResolved(msg prStacksResolved) (Model, tea.Cmd) {
 		m.navigator.PrunePRs()
 	}
 	m.applyPRFilters(selectedNumber)
+	m.prList.seekMatch = false
 	cmds := []tea.Cmd{m.sync()}
 	if len(page.stackPRs) > 0 {
 		cmds = append(cmds, loadListAvatarColors(m.prList.generation, page.stackPRs))

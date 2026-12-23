@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/shonenm/live-pr/internal/prfilter"
 	"github.com/shonenm/live-pr/internal/publish"
 	"github.com/shonenm/live-pr/internal/store"
 )
@@ -24,6 +25,10 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		switch msg.String() {
 		case "enter":
 			m.prList.filterEditing, m.prList.filterBeforeEdit, m.prList.filterSelectionBeforeEdit = false, "", 0
+			m.prList.foldForSearch()
+			if pr := m.prList.selectedPR(); m.searchingStacks() && (pr == nil || !prfilter.Matches(*pr, m.prList.filterQuery, m.viewerLogin)) {
+				m.prList.seekMatch = true
+			}
 			return m, m.applyPRViewState(selected)
 		case "esc":
 			selected = m.prList.filterSelectionBeforeEdit
@@ -44,6 +49,7 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	m.prList.seekMatch = false
 	if key.Matches(msg, m.keys.PreviewUp, m.keys.PreviewDown) {
 		m.pendingG = false
 		// Each PR occupies three lines; move half a viewport of PR rows.
@@ -67,6 +73,7 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case msg.String() == "esc" && m.prList.filterQuery != "":
 		selected := m.prList.selectedPRNumber()
 		m.prList.filterQuery = ""
+		m.prList.foldForSearch()
 		return m, m.applyPRViewState(selected)
 	case key.Matches(msg, m.keys.ManageViews):
 		return m.openViewManager()
@@ -109,8 +116,8 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(msg, m.keys.ToggleStack):
 		if stack, ok := m.prList.stackForPR(m.prList.selectedPRNumber()); ok {
-			collapsing := !m.prList.collapsedStacks[stack.ID]
-			m.prList.collapsedStacks[stack.ID] = collapsing
+			collapsing := !m.prList.folds.collapsed(stack.ID)
+			m.prList.folds.set(stack.ID, collapsing)
 			selected := m.prList.selectedPRNumber()
 			if collapsing {
 				selected = stack.Entries[0].PR.Number
@@ -119,6 +126,9 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 			return m, m.sync()
 		}
 		return m, nil
+	case key.Matches(msg, m.keys.ToggleStacks):
+		m.toggleAllStacks()
+		return m, m.sync()
 	case key.Matches(msg, m.keys.Refresh):
 		if m.prList.refreshing {
 			// Say so rather than swallowing the key: silence reads as a
