@@ -61,7 +61,7 @@ const (
 )
 
 type keyMap struct {
-	Up, Down, PreviewUp, PreviewDown, Top, Bottom, PrevView, NextView, Filter, ToggleStack, Focus, FocusRight, FocusLeft, Commits, Conflicts, Checks, RunCI, Select, Back, PRList, Browse, Refresh, Publish, Merge, Checkout, Close, Status, AddComment, InlineReview, EditLocal, DeleteLocal, Review, ManageViews, CopyURL, Help, Quit key.Binding
+	Up, Down, PreviewUp, PreviewDown, Top, Bottom, PrevView, NextView, Filter, ToggleStack, ToggleStacks, Focus, FocusRight, FocusLeft, Commits, Conflicts, Checks, RunCI, Select, Back, PRList, Browse, Refresh, Publish, Merge, Checkout, Close, Status, AddComment, InlineReview, EditLocal, DeleteLocal, Review, ManageViews, CopyURL, Help, Quit key.Binding
 }
 
 // helpGroups is the single source of help ordering; ShortHelp flattens it and
@@ -71,7 +71,7 @@ type keyMap struct {
 // only exists for reservedReviewKey and its help text would lie.
 func (k keyMap) helpGroups() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.PreviewUp, k.PreviewDown, k.Top, k.Bottom, k.PrevView, k.NextView, k.Filter, k.ToggleStack, k.Focus, k.FocusRight, k.Commits, k.Conflicts, k.Checks, k.Select, k.Back, k.PRList},
+		{k.Up, k.Down, k.PreviewUp, k.PreviewDown, k.Top, k.Bottom, k.PrevView, k.NextView, k.Filter, k.ToggleStack, k.ToggleStacks, k.Focus, k.FocusRight, k.Commits, k.Conflicts, k.Checks, k.Select, k.Back, k.PRList},
 		{k.AddComment, k.InlineReview, k.EditLocal, k.DeleteLocal, k.Review, k.Status, k.RunCI, k.Browse, k.CopyURL, k.Refresh, k.Publish, k.Merge, k.Checkout, k.Close, k.ManageViews, k.Help, k.Quit},
 	}
 }
@@ -130,6 +130,7 @@ var keys = keyMap{
 	NextView:     key.NewBinding(key.WithKeys("]", "l"), key.WithHelp("l/]", "next view")),
 	Filter:       key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "filter")),
 	ToggleStack:  key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "collapse stack")),
+	ToggleStacks: key.NewBinding(key.WithKeys("shift+space"), key.WithHelp("shift+space", "collapse all stacks")),
 	Focus:        key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "move focus")),
 	FocusRight:   key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "focus review")),
 	FocusLeft:    key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "focus left")),
@@ -517,16 +518,15 @@ func New(version string, opts ...Option) (Model, error) {
 			diffPending:       map[string]uint64{},
 		},
 		prList: prListModel{
-			open:            navigator.PRs,
-			view:            initialView,
-			state:           initialState,
-			refreshing:      true,
-			generation:      1,
-			previewLoading:  map[int]bool{},
-			previewLoaded:   map[int]bool{},
-			pages:           map[string]prPageState{},
-			collapsedStacks: map[string]bool{},
-			rowCache:        map[prRowCacheKey][]string{},
+			open:           navigator.PRs,
+			view:           initialView,
+			state:          initialState,
+			refreshing:     true,
+			generation:     1,
+			previewLoading: map[int]bool{},
+			previewLoaded:  map[int]bool{},
+			pages:          map[string]prPageState{},
+			rowCache:       map[prRowCacheKey][]string{},
 		},
 		diffDisplay:       cfg.Diff.Display,
 		diffCommand:       cfg.Diff.Command,
@@ -999,7 +999,7 @@ func (m *Model) moveCursorTo(index int) tea.Cmd {
 		index = length - 1
 	}
 	if m.screen == prListScreen {
-		m.prList.cursor = index
+		m.prList.cursor, m.prList.seekMatch = index, false
 		cmd := m.sync()
 		if index == length-1 {
 			return tea.Batch(cmd, m.requestPRPage(false))
@@ -1139,6 +1139,7 @@ func (m *Model) syncPRListScreen(start tea.Cmd) tea.Cmd {
 		&m.keys.NextView:     true,
 		&m.keys.Filter:       true,
 		&m.keys.ToggleStack:  stacked,
+		&m.keys.ToggleStacks: m.prList.hasStacks(),
 		&m.keys.Focus:        m.narrow(),
 		&m.keys.FocusRight:   false,
 		&m.keys.Commits:      false,
@@ -1193,6 +1194,7 @@ func (m *Model) syncDetailScreen(start tea.Cmd) tea.Cmd {
 		&m.keys.NextView:     false,
 		&m.keys.Filter:       false,
 		&m.keys.ToggleStack:  false,
+		&m.keys.ToggleStacks: false,
 		&m.keys.Focus:        true,
 		&m.keys.FocusRight:   true,
 		&m.keys.Commits:      m.fileExplorerMode() || m.detailView.active != commitsTab,
