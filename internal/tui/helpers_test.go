@@ -12,7 +12,7 @@ import (
 
 // keyPress builds a Bubble Tea v2 key-press message from a readable name:
 // a single rune ("a", "G", "?"), a named key ("enter", "esc", "tab",
-// "shift+tab", "space", "up", "down"), or "ctrl+<letter>". Multi-rune input
+// "shift+tab", "space", "shift+space", "up", "down"), or "ctrl+<letter>". Multi-rune input
 // becomes a single text event, which the filter editor consumes via Text.
 func keyPress(name string) tea.KeyPressMsg {
 	switch name {
@@ -24,6 +24,8 @@ func keyPress(name string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyTab}
 	case "shift+tab":
 		return tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	case "shift+space":
+		return tea.KeyPressMsg{Code: tea.KeySpace, Mod: tea.ModShift, Text: " "}
 	case "space":
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	case "up":

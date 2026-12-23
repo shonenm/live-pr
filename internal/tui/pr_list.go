@@ -53,7 +53,10 @@ type prListModel struct {
 	stacks                    []prfilter.Stack
 	pageIndex                 map[int]prPageRef
 	rowCache                  map[prRowCacheKey][]string
-	collapsedStacks           map[string]bool
+	folds                     stackFolds
+	foldsBeforeSearch         *stackFolds  // set while a search is applied
+	searchMatches             map[int]bool // PRs the search itself found; nil without a search
+	seekMatch                 bool         // keep selecting the first match until the stacks load or the user acts
 	cursor                    int
 	refreshing                bool
 	generation                uint64
@@ -537,9 +540,6 @@ func (m *Model) applyPRFilters(selectedNumber int) {
 		// ponytail: full reset over LRU — refilling a screenful is cheap.
 		clear(m.prList.rowCache)
 	}
-	if m.prList.collapsedStacks == nil {
-		m.prList.collapsedStacks = map[string]bool{}
-	}
 	page, paged := m.prList.pages[m.prList.activePage]
 	var source []gh.PR
 	var sourceNumbers map[int]bool
@@ -584,6 +584,21 @@ func (m *Model) applyPRFilters(selectedNumber int) {
 			m.prList.filtered = append(m.prList.filtered, pr)
 		}
 	}
+	m.prList.searchMatches = nil
+	if m.searchingStacks() {
+		m.prList.searchMatches = make(map[int]bool, len(m.prList.filtered))
+		for _, pr := range m.prList.filtered {
+			m.prList.searchMatches[pr.Number] = true
+		}
+		// A match in the middle of a stack brings in the whole stack, so the
+		// filter picks stacks here rather than single rows.
+		m.prList.filtered = m.prList.filtered[:0]
+		for _, pr := range m.prList.all {
+			if m.prList.searchMatches[pr.Number] || matchesListState(pr, m.prList.state) {
+				m.prList.filtered = append(m.prList.filtered, pr)
+			}
+		}
+	}
 	slices.SortFunc(m.prList.filtered, func(a, b gh.PR) int { return b.Number - a.Number })
 	if m.prList.state == closedPRListState {
 		m.prList.stacks = prfilter.SingleStacks(m.prList.filtered)
@@ -593,10 +608,23 @@ func (m *Model) applyPRFilters(selectedNumber int) {
 			ParentByNumber: page.stackParents,
 		})
 	}
+	if m.prList.searchMatches != nil {
+		m.prList.stacks = slices.DeleteFunc(m.prList.stacks, func(stack prfilter.Stack) bool {
+			return !slices.ContainsFunc(stack.Entries, func(entry prfilter.StackEntry) bool {
+				return m.prList.searchMatches[entry.PR.Number]
+			})
+		})
+		m.prList.filtered = m.prList.filtered[:0]
+		for _, stack := range m.prList.stacks {
+			for _, entry := range stack.Entries {
+				m.prList.filtered = append(m.prList.filtered, entry.PR)
+			}
+		}
+	}
 	m.prList.open = make([]gh.PR, 0, len(m.prList.filtered))
 	for _, stack := range m.prList.stacks {
 		entries := stack.Entries
-		if len(entries) > 1 && m.prList.collapsedStacks[stack.ID] {
+		if len(entries) > 1 && m.prList.folds.collapsed(stack.ID) {
 			entries = entries[:1]
 		}
 		for _, entry := range entries {
@@ -721,6 +749,9 @@ func (l prListModel) selectedPRNumber() int {
 }
 
 func (l *prListModel) restorePRSelection(number int) {
+	if l.seekMatch {
+		number, l.cursor = 0, 0
+	}
 	if number != 0 {
 		for i := range l.open {
 			if l.open[i].Number == number {
@@ -733,6 +764,11 @@ func (l *prListModel) restorePRSelection(number int) {
 		l.cursor = 0
 	} else if l.cursor >= len(l.open) {
 		l.cursor = len(l.open) - 1
+	}
+	// With nothing to restore, a search starts on a PR it found, not on the
+	// root of the stack around it.
+	if l.searchMatches != nil && l.cursor < len(l.open) && !l.searchMatches[l.open[l.cursor].Number] {
+		l.cursor = max(0, slices.IndexFunc(l.open, func(pr gh.PR) bool { return l.searchMatches[pr.Number] }))
 	}
 }
 
@@ -1160,7 +1196,7 @@ func (m *Model) prListRowLayout() (placed []placedPRRow, totalLines, selectedLin
 		if len(entries) > 1 {
 			placed = append(placed, placedPRRow{line: line, stack: si, entry: -1, openIndex: -1})
 			line++
-			if m.prList.collapsedStacks[stacks[si].ID] {
+			if m.prList.folds.collapsed(stacks[si].ID) {
 				entries = entries[:1]
 			}
 		}
@@ -1258,7 +1294,7 @@ func (m *Model) buildPRListRows() (string, int) {
 				continue
 			}
 			arrow := "▾"
-			if m.prList.collapsedStacks[stack.ID] {
+			if m.prList.folds.collapsed(stack.ID) {
 				arrow = "▸"
 			}
 			header := stMuted.Render(arrow+" ") + stBold.Render(stack.Title) + stMuted.Render(fmt.Sprintf(" · %d PRs", len(stack.Entries)))
@@ -1270,7 +1306,7 @@ func (m *Model) buildPRListRows() (string, int) {
 		}
 		entries := stack.Entries
 		grouped := len(entries) > 1
-		if grouped && m.prList.collapsedStacks[stack.ID] {
+		if grouped && m.prList.folds.collapsed(stack.ID) {
 			entries = entries[:1]
 		}
 		entry := entries[row.entry]
