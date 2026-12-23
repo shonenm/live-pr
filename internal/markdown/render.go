@@ -243,13 +243,7 @@ func trimRendered(s string) string {
 // wrapRendered trims glamour's block padding and wraps any line wider than
 // width, keeping ANSI styles intact.
 func wrapRendered(s string, width int) string {
-	lines := strings.Split(trimRendered(s), "\n")
-	for i, l := range lines {
-		if xansi.StringWidth(l) > width {
-			lines[i] = wrapLine(l, width)
-		}
-	}
-	return strings.Join(lines, "\n")
+	return WrapText(strings.TrimSpace(s), width)
 }
 
 // Characters that must not start a line (closing punctuation) or end one
@@ -275,7 +269,8 @@ type wrapToken struct {
 // any two characters (the expected behavior for space-free runs like Japanese)
 // except inside Latin words and at kinsoku-prohibited boundaries. ANSI escape
 // sequences pass through with zero width; styles stay open across the inserted
-// newlines, which is fine because the result is written as one block.
+// newlines, which is fine because the result is written as one block. s must
+// not end in spaces: they are dropped after a break, leaving no line to start.
 func wrapLine(s string, limit int) string {
 	var toks []wrapToken
 	for i := 0; i < len(s); {
@@ -340,15 +335,16 @@ func wrapLine(s string, limit int) string {
 
 // WrapText wraps pre-rendered text (which may contain ANSI styles) to width
 // using the same kinsoku-aware breaking as Render. Apply it to single-line
-// content such as event titles that bypass glamour.
+// content such as event titles that bypass glamour. Trailing spaces are dropped.
 func WrapText(s string, width int) string {
 	if width < 1 {
 		return s
 	}
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
-		if xansi.StringWidth(l) > width {
-			lines[i] = wrapLine(l, width)
+		lines[i] = trimTrailingSpace(l)
+		if xansi.StringWidth(lines[i]) > width {
+			lines[i] = wrapLine(lines[i], width)
 		}
 	}
 	return strings.Join(lines, "\n")
