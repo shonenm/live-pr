@@ -2,6 +2,8 @@ package tui
 
 import (
 	"maps"
+	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -17,6 +19,70 @@ const (
 	maxSupplementedStackPRs = 50
 )
 
+// stackFolds records which stacks are collapsed: all is the state of every
+// stack, including ones loaded later, and byID holds the exceptions.
+type stackFolds struct {
+	all  bool
+	byID map[string]bool
+}
+
+func (f stackFolds) collapsed(id string) bool {
+	if collapsed, ok := f.byID[id]; ok {
+		return collapsed
+	}
+	return f.all
+}
+
+func (f *stackFolds) set(id string, collapsed bool) {
+	if f.byID == nil {
+		f.byID = map[string]bool{}
+	}
+	f.byID[id] = collapsed
+}
+
+// foldForSearch opens every stack while a search is applied, so no match is
+// hidden in a collapsed one, and puts the folds back once it is cleared.
+func (l *prListModel) foldForSearch() {
+	searching := strings.TrimSpace(l.filterQuery) != ""
+	switch {
+	case searching:
+		if l.foldsBeforeSearch == nil {
+			before := l.folds
+			l.foldsBeforeSearch = &before
+		}
+		l.folds = stackFolds{}
+	case l.foldsBeforeSearch != nil:
+		l.folds, l.foldsBeforeSearch = *l.foldsBeforeSearch, nil
+	}
+}
+
+func (l prListModel) hasStacks() bool {
+	return slices.ContainsFunc(l.stacks, func(stack prfilter.Stack) bool { return len(stack.Entries) > 1 })
+}
+
+// toggleAllStacks collapses every stack, or expands them all when none is open.
+func (m *Model) toggleAllStacks() {
+	collapse := slices.ContainsFunc(m.prList.stacks, func(stack prfilter.Stack) bool {
+		return len(stack.Entries) > 1 && !m.prList.folds.collapsed(stack.ID)
+	})
+	selected := m.prList.selectedPRNumber()
+	if stack, ok := m.prList.stackForPR(selected); ok && collapse {
+		selected = stack.Entries[0].PR.Number
+	}
+	m.prList.folds = stackFolds{all: collapse}
+	m.applyPRFilters(selected)
+	// The local PR has number 0, which restorePRSelection reads as no selection.
+	if i := slices.IndexFunc(m.prList.open, func(pr gh.PR) bool { return pr.Number == selected }); i >= 0 {
+		m.prList.cursor = i
+	}
+}
+
+// searchingStacks reports whether the list shows the whole stack around each
+// search match, rather than only the rows the view asks for.
+func (m Model) searchingStacks() bool {
+	return m.prList.state != closedPRListState && strings.TrimSpace(m.prList.filterQuery) != ""
+}
+
 type stackGitResolver func(prs []gh.PR, unresolved []int, defaultBranch string) map[int]int
 
 // needsStackResolution reports whether loadedPRs contain at least one PR
@@ -25,6 +91,10 @@ type stackGitResolver func(prs []gh.PR, unresolved []int, defaultBranch string) 
 func (m Model) needsStackResolution(loadedPRs []gh.PR, hasNext bool) bool {
 	if m.prList.state == closedPRListState {
 		return false
+	}
+	if m.searchingStacks() {
+		// Even a match on the default branch may have children it did not find.
+		return len(loadedPRs) > 0
 	}
 	return needsStackResolution(loadedPRs, m.defaultBranch, hasNext, m.resolveStackGit != nil)
 }
@@ -48,12 +118,19 @@ func needsStackResolution(loadedPRs []gh.PR, defaultBranch string, hasNext, hasG
 	return false
 }
 
-// resolvePRStacks resolves missing stack ancestors from unloaded pages and
-// synthetic merge base commits off the Update goroutine.
-func resolvePRStacks(client githubClient, resolveGit stackGitResolver, generation uint64, key string, loadedPRs []gh.PR, defaultBranch string, hasNext bool) tea.Cmd {
+// resolvePRStacks resolves missing stack members from unloaded pages and
+// synthetic merge base commits off the Update goroutine: the whole stacks for
+// a search, only the ancestors otherwise.
+func resolvePRStacks(client githubClient, resolveGit stackGitResolver, generation uint64, key string, loadedPRs []gh.PR, defaultBranch string, hasNext, whole bool) tea.Cmd {
 	snapshot := append([]gh.PR(nil), loadedPRs...)
 	return func() tea.Msg {
-		stackPRs, stackParents := resolveStackAncestors(client, resolveGit, snapshot, defaultBranch, hasNext)
+		var stackPRs []gh.PR
+		var stackParents map[int]int
+		if whole {
+			stackPRs, stackParents = resolveStackMembers(client, resolveGit, snapshot, defaultBranch, true, true)
+		} else {
+			stackPRs, stackParents = resolveStackAncestors(client, resolveGit, snapshot, defaultBranch, hasNext)
+		}
 		return prStacksResolved{
 			generation:   generation,
 			key:          key,
@@ -67,6 +144,13 @@ func resolveStackAncestors(client githubClient, resolveGit stackGitResolver, loa
 	if !needsStackResolution(loadedPRs, defaultBranch, hasNext, resolveGit != nil) {
 		return nil, nil
 	}
+	return resolveStackMembers(client, resolveGit, loadedPRs, defaultBranch, hasNext, false)
+}
+
+// resolveStackMembers finds the PRs stacked with loadedPRs that are not loaded
+// yet. unloaded says whether any can exist; whole adds the siblings and
+// descendants to the ancestors.
+func resolveStackMembers(client githubClient, resolveGit stackGitResolver, loadedPRs []gh.PR, defaultBranch string, unloaded, whole bool) ([]gh.PR, map[int]int) {
 	pool := make([]gh.PR, 0, len(loadedPRs))
 	loadedNumbers := make(map[int]bool, len(loadedPRs))
 	for _, pr := range loadedPRs {
@@ -75,7 +159,7 @@ func resolveStackAncestors(client githubClient, resolveGit stackGitResolver, loa
 			loadedNumbers[pr.Number] = true
 		}
 	}
-	if hasNext && client != nil {
+	if unloaded && client != nil {
 		if refs, err := client.ListOpenPRRefs(); err == nil {
 			for _, ref := range refs {
 				if ref.Number > 0 && !loadedNumbers[ref.Number] {
@@ -100,18 +184,34 @@ func resolveStackAncestors(client githubClient, resolveGit stackGitResolver, loa
 	for n := range loadedNumbers {
 		relevantSet[n] = true
 	}
+	need := func(num int) {
+		if num <= 0 {
+			return
+		}
+		relevantSet[num] = true
+		if !loadedNumbers[num] && !missingSet[num] && len(missingNumbers) < maxSupplementedStackPRs {
+			missingSet[num] = true
+			missingNumbers = append(missingNumbers, num)
+		}
+	}
 	for i := range loadedPRs {
 		visited := map[int]bool{i: true}
 		for cur := parents[i]; cur >= 0 && !visited[cur]; cur = parents[cur] {
 			visited[cur] = true
-			num := pool[cur].Number
-			if num <= 0 {
-				continue
-			}
-			relevantSet[num] = true
-			if !loadedNumbers[num] && !missingSet[num] && len(missingNumbers) < maxSupplementedStackPRs {
-				missingSet[num] = true
-				missingNumbers = append(missingNumbers, num)
+			need(pool[cur].Number)
+		}
+	}
+	if whole {
+		// The roots are in relevantSet by now, so any other member of a stack
+		// reaches it by walking up.
+		for i := range pool {
+			visited := map[int]bool{}
+			for cur := i; cur >= 0 && !visited[cur]; cur = parents[cur] {
+				visited[cur] = true
+				if relevantSet[pool[cur].Number] {
+					need(pool[i].Number)
+					break
+				}
 			}
 		}
 	}

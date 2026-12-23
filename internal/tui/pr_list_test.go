@@ -442,7 +442,7 @@ func TestPRRefreshPreservesLoadedStacks(t *testing.T) {
 				m.prList.pages = map[string]prPageState{m.prList.activePage: {
 					prs: []gh.PR{child, parent}, total: 3, loaded: true, fresh: true,
 				}}
-				m.prList.collapsedStacks = map[string]bool{"pr:1": true}
+				m.prList.folds.set("pr:1", true)
 				m.applyPRFilters(1)
 				var cursors []string
 				m.client = &fakeGH{searchPRs: func(query, cursor string) (gh.PRPage, error) {
@@ -643,16 +643,16 @@ func TestPRStackRenderingAndCollapse(t *testing.T) {
 	}
 	u, _ = m.Update(keyPress("space"))
 	m = u.(Model)
-	if len(m.prList.open) != 1 || m.prList.open[0].Number != 1 || !m.prList.collapsedStacks[m.prList.stacks[0].ID] {
-		t.Fatalf("collapsed stack = prs:%#v collapsed:%#v", m.prList.open, m.prList.collapsedStacks)
+	if len(m.prList.open) != 1 || m.prList.open[0].Number != 1 || !m.prList.folds.collapsed(m.prList.stacks[0].ID) {
+		t.Fatalf("collapsed stack = prs:%#v collapsed:%#v", m.prList.open, m.prList.folds)
 	}
 	if !strings.Contains(ansi.Strip(m.buildPRList()), "▸ #1") {
 		t.Fatalf("collapsed header = %q", ansi.Strip(m.buildPRList()))
 	}
 	u, _ = m.Update(keyPress("space"))
 	m = u.(Model)
-	if len(m.prList.open) != 3 || m.prList.collapsedStacks[m.prList.stacks[0].ID] {
-		t.Fatalf("expanded stack = prs:%#v collapsed:%#v", m.prList.open, m.prList.collapsedStacks)
+	if len(m.prList.open) != 3 || m.prList.folds.collapsed(m.prList.stacks[0].ID) {
+		t.Fatalf("expanded stack = prs:%#v collapsed:%#v", m.prList.open, m.prList.folds)
 	}
 }
 

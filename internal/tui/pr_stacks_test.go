@@ -373,3 +373,156 @@ func TestResolveStackParentsGitHandlesDeepAndStaleSyntheticMergeBases(t *testing
 		t.Fatalf("stale synthetic merge resolved = %#v, want map[1898:1989]", got)
 	}
 }
+
+// twoStackModel lists #1 <- #2 <- #3, #1 <- #4 and #10 <- #11, plus the lone #20.
+func twoStackModel(t *testing.T) Model {
+	t.Helper()
+	m := testModel()
+	m.screen, m.defaultBranch = prListScreen, "main"
+	m.prList.view, m.prList.state = allPRsView, openPRListState
+	m.prList.activePage = prPageKey(allPRsView, openPRListState, "")
+	m.prList.pages = map[string]prPageState{m.prList.activePage: {prs: twoStackPRs(), total: 7, loaded: true, fresh: true}}
+	m.applyPRFilters(0)
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	return u.(Model)
+}
+
+func twoStackPRs() []gh.PR {
+	return []gh.PR{
+		{Number: 20, State: "OPEN", Title: "lone", BaseRefName: "main", HeadRefName: "lone"},
+		{Number: 11, State: "OPEN", Title: "other leaf", BaseRefName: "other", HeadRefName: "other-leaf"},
+		{Number: 10, State: "OPEN", Title: "other root", BaseRefName: "main", HeadRefName: "other"},
+		{Number: 4, State: "OPEN", Title: "sibling", BaseRefName: "root", HeadRefName: "sibling"},
+		{Number: 3, State: "OPEN", Title: "leaf", BaseRefName: "mid", HeadRefName: "leaf"},
+		{Number: 2, State: "OPEN", Title: "needle", BaseRefName: "root", HeadRefName: "mid"},
+		{Number: 1, State: "OPEN", Title: "root", BaseRefName: "main", HeadRefName: "root"},
+	}
+}
+
+func openNumbers(m Model) []int {
+	numbers := make([]int, 0, len(m.prList.open))
+	for _, pr := range m.prList.open {
+		numbers = append(numbers, pr.Number)
+	}
+	return numbers
+}
+
+func pressKeys(m Model, names ...string) Model {
+	for _, name := range names {
+		u, _ := m.Update(keyPress(name))
+		m = u.(Model)
+	}
+	return m
+}
+
+func TestShiftSpaceTogglesEveryStack(t *testing.T) {
+	m := twoStackModel(t)
+	expanded := openNumbers(m)
+	m.prList.restorePRSelection(3)
+
+	m = pressKeys(m, "shift+space")
+	if got := openNumbers(m); !slices.Equal(got, []int{20, 10, 1}) {
+		t.Fatalf("collapsed rows = %v", got)
+	}
+	if got := m.prList.selectedPRNumber(); got != 1 {
+		t.Fatalf("selection = #%d, want the root of the stack it was in", got)
+	}
+
+	// A stack that loads later follows the bulk state too.
+	page := m.prList.pages[m.prList.activePage]
+	page.prs = append(page.prs,
+		gh.PR{Number: 31, State: "OPEN", BaseRefName: "late", HeadRefName: "late-leaf"},
+		gh.PR{Number: 30, State: "OPEN", BaseRefName: "main", HeadRefName: "late"})
+	m.prList.pages[m.prList.activePage] = page
+	m.applyPRFilters(1)
+	if got := openNumbers(m); !slices.Equal(got, []int{30, 20, 10, 1}) {
+		t.Fatalf("rows after a later page = %v", got)
+	}
+
+	// One open stack is enough for the next press to collapse them all.
+	m = pressKeys(m, "space")
+	if got := openNumbers(m); len(got) != 7 {
+		t.Fatalf("Space did not expand the selected stack alone: %v", got)
+	}
+	m = pressKeys(m, "shift+space")
+	if got := openNumbers(m); len(got) != 4 {
+		t.Fatalf("a mixed list did not collapse: %v", got)
+	}
+	m = pressKeys(m, "shift+space")
+	if got := openNumbers(m); len(got) != len(expanded)+2 || m.prList.selectedPRNumber() != 1 {
+		t.Fatalf("expanded rows = %v selected #%d", got, m.prList.selectedPRNumber())
+	}
+}
+
+func TestSearchShowsWholeStackAndSelectsTheMatch(t *testing.T) {
+	all := twoStackPRs()
+	m := twoStackModel(t)
+	m.navigator.PRs = nil
+	var fetched []int
+	m.client = &fakeGH{
+		listOpenPRRefs: func() ([]gh.PR, error) { return all, nil },
+		findPRListRows: func(numbers []int) ([]gh.PR, error) {
+			fetched = append([]int(nil), numbers...)
+			var rows []gh.PR
+			for _, pr := range all {
+				if slices.Contains(numbers, pr.Number) {
+					rows = append(rows, pr)
+				}
+			}
+			return rows, nil
+		},
+	}
+	m = pressKeys(m, "shift+space", "/", "needle", "enter")
+	// #3 matches too and is listed first until the stack puts it below #2.
+	m, cmd := m.handlePRListRefreshed(prListRefreshed{generation: m.prList.generation, key: m.prList.activePage, page: gh.PRPage{PRs: []gh.PR{all[4], all[5]}, TotalCount: 2}})
+	resolved, ok := extractStackResolutionCmd(cmd)
+	if !ok {
+		t.Fatal("the search did not resolve the stack around its match")
+	}
+	slices.Sort(fetched)
+	if !slices.Equal(fetched, []int{1, 4}) {
+		t.Fatalf("fetched = %v, want the ancestor and the sibling", fetched)
+	}
+	m, _ = m.handlePRStacksResolved(resolved)
+	if got := openNumbers(m); !slices.Equal(got, []int{1, 4, 2, 3}) || m.prList.selectedPRNumber() != 2 {
+		t.Fatalf("search rows = %v selected #%d", got, m.prList.selectedPRNumber())
+	}
+	if len(m.prList.filtered) != 4 {
+		t.Fatalf("listed = %d, want the stack only", len(m.prList.filtered))
+	}
+
+	// Moving onto a PR the search did not match survives a refresh.
+	m.prList.restorePRSelection(4)
+	m.applyPRFilters(m.prList.selectedPRNumber())
+	if got := m.prList.selectedPRNumber(); got != 4 {
+		t.Fatalf("selection jumped to #%d", got)
+	}
+
+	// Searching again from there starts on the match, and clearing the search
+	// brings back the folds from before it.
+	m = pressKeys(m, "/", "enter")
+	if got := m.prList.selectedPRNumber(); got != 2 {
+		t.Fatalf("repeated search selected #%d", got)
+	}
+	m = pressKeys(m, "esc")
+	if got := openNumbers(m); !slices.Equal(got, []int{20, 10, 1}) {
+		t.Fatalf("rows after clearing the search = %v", got)
+	}
+}
+
+func TestResolveStackMembersFindsDescendants(t *testing.T) {
+	all := twoStackPRs()
+	var fetched []int
+	client := &fakeGH{
+		listOpenPRRefs: func() ([]gh.PR, error) { return all, nil },
+		findPRListRows: func(numbers []int) ([]gh.PR, error) {
+			fetched = append([]int(nil), numbers...)
+			return nil, nil
+		},
+	}
+	resolveStackMembers(client, nil, []gh.PR{all[5]}, "main", true, true)
+	slices.Sort(fetched)
+	if !slices.Equal(fetched, []int{1, 3, 4}) {
+		t.Fatalf("fetched = %v, want the ancestor, descendant and sibling of #2", fetched)
+	}
+}

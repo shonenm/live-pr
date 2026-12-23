@@ -15,8 +15,9 @@ the descriptive state, including behind-base and hook requirements.
 | `j` / `k` | move selection (reaching the last loaded row fetches the next page) |
 | `h` / `l`, `[` / `]` | previous / next view (Assigned, Review requested, All, Authored, Needs me, Closed) |
 | `V` | manage views (add / edit / delete the view list) |
-| `/` | filter (server-side search; `ci:` and `merge:` filter locally), `Enter` to apply |
+| `/` | filter (server-side search; `ci:` and `merge:` filter locally), `Enter` to apply; a match inside a stack shows the whole stack, with the match selected |
 | `Space` | collapse / expand a PR stack |
+| `Shift+Space` | collapse / expand every PR stack (needs a terminal that reports modified keys; elsewhere it acts as `Space`) |
 | `Enter` | open the selected PR |
 | `Tab` | in a window narrower than `layout.min_split_width`: switch between the list and the preview |
 | `o` | open the PR on GitHub (copies the URL to the clipboard when no browser is available, e.g. over SSH) |
