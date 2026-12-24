@@ -4,6 +4,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -118,18 +121,102 @@ func needsStackResolution(loadedPRs []gh.PR, defaultBranch string, hasNext, hasG
 	return false
 }
 
+// maxOpenPRRefsAge bounds how long a scan of the open PRs is reused. Within it
+// only a parent PR opened for an already listed child goes unnoticed.
+const maxOpenPRRefsAge = 10 * time.Minute
+
+// openPRRefs keeps the last scan of the repository's open PRs, shared by every
+// view, because repeating it on each minute's poll exhausts GitHub's hourly
+// quota in a repository with hundreds of them. A nil one scans every time.
+type openPRRefs struct {
+	mu        sync.Mutex // held during a scan, so a second view waits for it instead of starting its own
+	expired   atomic.Bool
+	refs      []gh.PR
+	bases     map[int]string // the base each PR had when a scan last looked for its parent
+	scannedAt time.Time
+}
+
+// expire makes the next load scan again. It never waits for a running scan.
+func (r *openPRRefs) expire() {
+	if r != nil {
+		r.expired.Store(true)
+	}
+}
+
+func stackBase(pr gh.PR) string { return pr.BaseRefName + "@" + pr.BaseRefOID }
+
+// load returns the open PRs to look for the parents of loadedPRs in. latest is
+// false when they come from an earlier scan that a new one could improve on.
+func (r *openPRRefs) load(client githubClient, loadedPRs []gh.PR, defaultBranch string) (refs []gh.PR, latest bool) {
+	if r == nil {
+		refs, _ = client.ListOpenPRRefs()
+		return refs, true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.expired.Swap(false) && time.Since(r.scannedAt) < maxOpenPRRefsAge && r.covers(loadedPRs, defaultBranch) {
+		return r.refs, false
+	}
+	refs, err := client.ListOpenPRRefs()
+	if err != nil {
+		r.expired.Store(true)
+		return r.refs, true
+	}
+	if r.bases == nil {
+		r.bases = make(map[int]string, len(refs))
+	}
+	// loadedPRs last: where the two disagree, recording the scan's value would
+	// never match and scan again on every poll.
+	for _, prs := range [][]gh.PR{refs, loadedPRs} {
+		for _, pr := range prs {
+			r.bases[pr.Number] = stackBase(pr)
+		}
+	}
+	r.refs, r.scannedAt = refs, time.Now()
+	return refs, true
+}
+
+// covers reports whether the last scan still answers for loadedPRs: each PR
+// whose parent is not loaded either has it in the scan by name, or was already
+// looked up with the base it has now.
+func (r *openPRRefs) covers(loadedPRs []gh.PR, defaultBranch string) bool {
+	heads := make(map[string]bool, len(r.refs))
+	for _, ref := range r.refs {
+		heads[ref.HeadRefName] = true
+	}
+	for _, i := range prfilter.UnresolvedStackBases(loadedPRs, prfilter.StackOptions{DefaultBranch: defaultBranch}) {
+		pr := loadedPRs[i]
+		if !heads[pr.BaseRefName] && r.bases[pr.Number] != stackBase(pr) {
+			return false
+		}
+	}
+	return true
+}
+
+// stackResolver finds the stack members a view has not loaded.
+type stackResolver struct {
+	client        githubClient
+	git           stackGitResolver
+	refs          *openPRRefs
+	defaultBranch string
+}
+
+func (m Model) stackResolver() stackResolver {
+	return stackResolver{client: m.client, git: m.resolveStackGit, refs: m.openPRRefs, defaultBranch: m.defaultBranch}
+}
+
 // resolvePRStacks resolves missing stack members from unloaded pages and
 // synthetic merge base commits off the Update goroutine: the whole stacks for
 // a search, only the ancestors otherwise.
-func resolvePRStacks(client githubClient, resolveGit stackGitResolver, generation uint64, key string, loadedPRs []gh.PR, defaultBranch string, hasNext, whole bool) tea.Cmd {
+func resolvePRStacks(resolver stackResolver, generation uint64, key string, loadedPRs []gh.PR, hasNext, whole bool) tea.Cmd {
 	snapshot := append([]gh.PR(nil), loadedPRs...)
 	return func() tea.Msg {
 		var stackPRs []gh.PR
 		var stackParents map[int]int
 		if whole {
-			stackPRs, stackParents = resolveStackMembers(client, resolveGit, snapshot, defaultBranch, true, true)
+			stackPRs, stackParents = resolver.members(snapshot, true, true)
 		} else {
-			stackPRs, stackParents = resolveStackAncestors(client, resolveGit, snapshot, defaultBranch, hasNext)
+			stackPRs, stackParents = resolver.ancestors(snapshot, hasNext)
 		}
 		return prStacksResolved{
 			generation:   generation,
@@ -140,61 +227,110 @@ func resolvePRStacks(client githubClient, resolveGit stackGitResolver, generatio
 	}
 }
 
-func resolveStackAncestors(client githubClient, resolveGit stackGitResolver, loadedPRs []gh.PR, defaultBranch string, hasNext bool) ([]gh.PR, map[int]int) {
-	if !needsStackResolution(loadedPRs, defaultBranch, hasNext, resolveGit != nil) {
+func (r stackResolver) ancestors(loadedPRs []gh.PR, hasNext bool) ([]gh.PR, map[int]int) {
+	if !needsStackResolution(loadedPRs, r.defaultBranch, hasNext, r.git != nil) {
 		return nil, nil
 	}
-	return resolveStackMembers(client, resolveGit, loadedPRs, defaultBranch, hasNext, false)
+	return r.members(loadedPRs, hasNext, false)
 }
 
-// resolveStackMembers finds the PRs stacked with loadedPRs that are not loaded
-// yet. unloaded says whether any can exist; whole adds the siblings and
-// descendants to the ancestors.
-func resolveStackMembers(client githubClient, resolveGit stackGitResolver, loadedPRs []gh.PR, defaultBranch string, unloaded, whole bool) ([]gh.PR, map[int]int) {
-	pool := make([]gh.PR, 0, len(loadedPRs))
+// members finds the PRs stacked with loadedPRs that are not loaded yet.
+// unloaded says whether any can exist; whole adds the siblings and descendants
+// to the ancestors.
+func (r stackResolver) members(loadedPRs []gh.PR, unloaded, whole bool) ([]gh.PR, map[int]int) {
+	pool := append([]gh.PR(nil), loadedPRs...)
 	loadedNumbers := make(map[int]bool, len(loadedPRs))
 	for _, pr := range loadedPRs {
-		pool = append(pool, pr)
 		if pr.Number > 0 {
 			loadedNumbers[pr.Number] = true
 		}
 	}
-	if unloaded && client != nil {
-		if refs, err := client.ListOpenPRRefs(); err == nil {
-			for _, ref := range refs {
-				if ref.Number > 0 && !loadedNumbers[ref.Number] {
-					pool = append(pool, ref)
-				}
+	latest := true
+	if unloaded && r.client != nil {
+		var refs []gh.PR
+		refs, latest = r.refs.load(r.client, loadedPRs, r.defaultBranch)
+		for _, ref := range refs {
+			if ref.Number > 0 && !loadedNumbers[ref.Number] {
+				pool = append(pool, ref)
 			}
 		}
 	}
-	opts := prfilter.StackOptions{DefaultBranch: defaultBranch}
-	if resolveGit != nil {
+	index := make(map[int]int, len(pool))
+	for i, pr := range pool {
+		index[pr.Number] = i
+	}
+	opts := prfilter.StackOptions{DefaultBranch: r.defaultBranch}
+	if r.git != nil {
 		if unresolved := prfilter.UnresolvedStackBases(pool, opts); len(unresolved) > 0 {
-			opts.ParentByNumber = resolveGit(pool, unresolved, defaultBranch)
+			opts.ParentByNumber = r.git(pool, unresolved, r.defaultBranch)
 		}
 	}
-	parents := prfilter.ResolveStackParents(pool, opts)
 
-	// Walk upward from every loaded PR so multi-hop stacks (#1984 -> #1989 -> #1898)
-	// pull in all missing ancestors and keep only parent links relevant to this view.
+	relevantSet := maps.Clone(loadedNumbers)
 	missingSet := map[int]bool{}
-	var missingNumbers []int
-	relevantSet := make(map[int]bool, len(loadedNumbers))
-	for n := range loadedNumbers {
-		relevantSet[n] = true
+	fetchedNumbers := map[int]bool{}
+	var stackPRs []gh.PR
+	// A fetched row carries the base commit parents its ref lacks, which can
+	// reveal one more ancestor, so look again until nothing new turns up.
+	for {
+		missing := missingStackMembers(pool, prfilter.ResolveStackParents(pool, opts), len(loadedPRs), whole, loadedNumbers, relevantSet, missingSet)
+		if len(missing) == 0 || r.client == nil {
+			break
+		}
+		fetched, err := r.client.FindPRListRows(missing)
+		if err != nil || len(fetched) == 0 {
+			break
+		}
+		for _, pr := range fetched {
+			i, ok := index[pr.Number]
+			if !ok {
+				continue
+			}
+			if !latest && (!matchesListState(pr, openPRListState) || pr.BaseRefName != pool[i].BaseRefName || pr.HeadRefName != pool[i].HeadRefName) {
+				// The stack changed since the scan: start over from a new one.
+				r.refs.expire()
+				return r.members(loadedPRs, unloaded, whole)
+			}
+			pool[i] = pr
+			fetchedNumbers[pr.Number] = true
+		}
+		stackPRs = append(stackPRs, fetched...)
 	}
+
+	var stackParents map[int]int
+	for child, parent := range opts.ParentByNumber {
+		if !relevantSet[child] {
+			continue
+		}
+		if !loadedNumbers[parent] && !fetchedNumbers[parent] {
+			continue
+		}
+		if stackParents == nil {
+			stackParents = map[int]int{}
+		}
+		stackParents[child] = parent
+	}
+	return stackPRs, stackParents
+}
+
+// missingStackMembers returns the numbers of the PRs in pool that belong to the
+// stacks of its first loaded entries and were neither loaded nor asked for
+// before, recording them in relevantSet and missingSet.
+func missingStackMembers(pool []gh.PR, parents []int, loaded int, whole bool, loadedNumbers, relevantSet, missingSet map[int]bool) []int {
+	var missing []int
 	need := func(num int) {
 		if num <= 0 {
 			return
 		}
 		relevantSet[num] = true
-		if !loadedNumbers[num] && !missingSet[num] && len(missingNumbers) < maxSupplementedStackPRs {
+		if !loadedNumbers[num] && !missingSet[num] && len(missingSet) < maxSupplementedStackPRs {
 			missingSet[num] = true
-			missingNumbers = append(missingNumbers, num)
+			missing = append(missing, num)
 		}
 	}
-	for i := range loadedPRs {
+	// Walk upward from every loaded PR so multi-hop stacks (#1984 -> #1989 -> #1898)
+	// pull in all missing ancestors and keep only parent links relevant to this view.
+	for i := range loaded {
 		visited := map[int]bool{i: true}
 		for cur := parents[i]; cur >= 0 && !visited[cur]; cur = parents[cur] {
 			visited[cur] = true
@@ -215,31 +351,7 @@ func resolveStackMembers(client githubClient, resolveGit stackGitResolver, loade
 			}
 		}
 	}
-
-	var stackPRs []gh.PR
-	if len(missingNumbers) > 0 && client != nil {
-		if fetched, err := client.FindPRListRows(missingNumbers); err == nil {
-			stackPRs = fetched
-		}
-	}
-	fetchedNumbers := make(map[int]bool, len(stackPRs))
-	for _, pr := range stackPRs {
-		fetchedNumbers[pr.Number] = true
-	}
-	var stackParents map[int]int
-	for child, parent := range opts.ParentByNumber {
-		if !relevantSet[child] {
-			continue
-		}
-		if !loadedNumbers[parent] && !fetchedNumbers[parent] {
-			continue
-		}
-		if stackParents == nil {
-			stackParents = map[int]int{}
-		}
-		stackParents[child] = parent
-	}
-	return stackPRs, stackParents
+	return missing
 }
 
 // resolveStackParentsGit resolves stack parents for PRs targeting synthetic
