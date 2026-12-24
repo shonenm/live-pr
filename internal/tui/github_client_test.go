@@ -21,6 +21,7 @@ type fakeGH struct {
 	searchPRs          func(query, cursor string) (gh.PRPage, error)
 	listOpenPRRefs     func() ([]gh.PR, error)
 	findPRListRows     func(numbers []int) ([]gh.PR, error)
+	rateLimitReset     time.Time
 	findForHead        func(head string) (gh.PR, error)
 	findPreview        func(number int) (gh.PR, error)
 	findChecks         func(number int) (gh.PR, error)
@@ -50,6 +51,8 @@ func (f *fakeGH) ListOpenPRRefs() ([]gh.PR, error) {
 	}
 	return nil, nil
 }
+
+func (f *fakeGH) RateLimitReset() time.Time { return f.rateLimitReset }
 
 func (f *fakeGH) FindPRListRows(numbers []int) ([]gh.PR, error) {
 	if f.findPRListRows != nil {

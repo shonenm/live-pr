@@ -138,6 +138,7 @@ func (m Model) handlePRListKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		}
 		// The next automatic fetch comes a full interval after this one.
 		m.prListPollSeq++
+		m.openPRRefs.expire()
 		return m, tea.Batch(m.refreshPRList(), schedulePRListPoll(m.prListPollSeq))
 	case key.Matches(msg, m.keys.Down):
 		return m, m.moveCursorBy(1)

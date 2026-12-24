@@ -381,16 +381,17 @@ func watched(navigatorPath, name string) bool {
 // it writes (see watchNavigator); with no list on screen anywhere it fetches
 // nothing. The others ask GitHub only for what is theirs alone: the state of
 // their own branch's PR, a filtered list, and a view whose shared fetch is
-// overdue.
+// overdue. Nobody asks while the rate limit is used up.
 func (m *Model) pollPRLists() tea.Cmd {
 	onList := m.screen == prListScreen && !m.prList.refreshing
 	shared := strings.TrimSpace(m.prList.filterQuery) == "" && m.prList.state == m.standardPRListState(m.prList.view)
+	paused := time.Now().Before(m.pollPausedUntil)
 	if !m.poller.hold(m.navigatorPath) {
 		var mark tea.Cmd
 		if m.screen == prListScreen && shared {
 			mark = markWatching(m.navigatorPath, m.viewName(m.prList.view))
 		}
-		if !onList {
+		if !onList || paused {
 			return mark
 		}
 		fetched, err := time.Parse(time.RFC3339, m.navigator.Views[m.viewName(m.prList.view)].FetchedAt)
@@ -398,6 +399,9 @@ func (m *Model) pollPRLists() tea.Cmd {
 			return tea.Batch(mark, fetchCurrentBranchPRState(m.client, m.currentBranch))
 		}
 		return tea.Batch(mark, m.refreshPRList())
+	}
+	if paused {
+		return nil
 	}
 	var cmds []tea.Cmd
 	if onList {
@@ -408,27 +412,30 @@ func (m *Model) pollPRLists() tea.Cmd {
 			continue
 		}
 		state := m.standardPRListState(view)
-		cmds = append(cmds, pollView(m.client, m.resolveStackGit, m.defaultBranch, view, state, m.viewName(view), m.prViewSearch(view, state, ""), len(m.prList.pages[prPageKey(view, state, "")].prs)))
+		cmds = append(cmds, pollView(m.stackResolver(), view, state, m.viewName(view), m.prViewSearch(view, state, ""), len(m.prList.pages[prPageKey(view, state, "")].prs)))
 	}
 	return tea.Batch(cmds...)
 }
 
 // pollView fetches a view for the shared cache, apart from any request the
 // list screen has in flight.
-func pollView(client githubClient, resolveGit stackGitResolver, defaultBranch string, view prView, state prListState, name, query string, minCount int) tea.Cmd {
-	fetch := fetchPRList(client, 0, "", query, "", false, minCount)
+func pollView(resolver stackResolver, view prView, state prListState, name, query string, minCount int) tea.Cmd {
+	fetch := fetchPRList(resolver.client, 0, "", query, "", false, minCount)
 	return func() tea.Msg {
 		fetched := fetch().(prListRefreshed)
 		var stackPRs []gh.PR
 		var stackParents map[int]int
 		if fetched.err == nil && state != closedPRListState {
-			stackPRs, stackParents = resolveStackAncestors(client, resolveGit, fetched.page.PRs, defaultBranch, fetched.page.PageInfo.HasNextPage)
+			stackPRs, stackParents = resolver.ancestors(fetched.page.PRs, fetched.page.PageInfo.HasNextPage)
 		}
-		return viewPolled{view: view, name: name, page: fetched.page, stackPRs: stackPRs, stackParents: stackParents, err: fetched.err}
+		return viewPolled{view: view, name: name, page: fetched.page, stackPRs: stackPRs, stackParents: stackParents, err: fetched.err, pausedUntil: fetched.pausedUntil}
 	}
 }
 
 func (m Model) handleViewPolled(msg viewPolled) (Model, tea.Cmd) {
+	if !msg.pausedUntil.IsZero() {
+		m.pollPausedUntil = msg.pausedUntil
+	}
 	// The views may have been edited while the fetch was in flight.
 	if msg.err != nil || int(msg.view) >= len(m.views) || m.viewName(msg.view) != msg.name {
 		return m, nil

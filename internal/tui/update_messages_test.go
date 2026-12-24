@@ -1492,6 +1492,45 @@ func TestPRListPollRefreshesOnlyOnListScreen(t *testing.T) {
 	}
 }
 
+func TestRateLimitPausesThePRListPoll(t *testing.T) {
+	m := testModel()
+	m.screen = prListScreen
+	reset := time.Now().Add(20 * time.Minute)
+	limited := errors.New("gh api graphql: exit status 1: gh: API rate limit already exceeded for user ID 1.")
+	client := &fakeGH{searchPRs: func(string, string) (gh.PRPage, error) { return gh.PRPage{}, limited }, rateLimitReset: reset}
+	m.client = client
+	fetch := func(m Model) Model {
+		u, _ := m.Update(fetchPRList(client, m.prList.generation, m.prList.activePage, "", "", false, 0)())
+		return u.(Model)
+	}
+	m = fetch(m)
+	if !m.pollPausedUntil.Equal(reset) || !strings.Contains(m.githubStatus, "API rate limit reached · auto refresh paused until "+reset.Format("15:04")) {
+		t.Fatalf("paused until %v, status %q", m.pollPausedUntil, m.githubStatus)
+	}
+	generation := m.prList.generation
+	u, cmd := m.Update(prListPollTick{})
+	m = u.(Model)
+	if cmd == nil || m.prList.generation != generation || m.prList.refreshing {
+		t.Fatal("the tick asked GitHub while the rate limit was used up")
+	}
+
+	// Without a reset time the pause is a fixed one, and a response ends it.
+	client.rateLimitReset = time.Time{}
+	m = fetch(m)
+	if until := time.Until(m.pollPausedUntil); until <= 0 || until > rateLimitPause {
+		t.Fatalf("fallback pause = %v", until)
+	}
+	limited = nil
+	m = fetch(m)
+	if !m.pollPausedUntil.IsZero() {
+		t.Fatal("a response did not end the pause")
+	}
+	u, _ = m.Update(prListPollTick{})
+	if u.(Model).prList.generation == generation {
+		t.Fatal("the poll did not resume")
+	}
+}
+
 // drain runs cmd and every command it batches, collecting their messages.
 // Commands still blocked after a short wait (poll timers) are skipped.
 func drain(cmd tea.Cmd) []tea.Msg {

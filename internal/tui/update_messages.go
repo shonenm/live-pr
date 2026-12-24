@@ -81,8 +81,16 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.prList.refreshing = false
 	if msg.err != nil {
 		m.prList.pages[msg.key] = page
-		m.githubStatus = offlineStatus(msg.err, "showing cached PR list", m.navigator.FetchedAt)
+		detail := "showing cached PR list"
+		if !msg.pausedUntil.IsZero() {
+			m.pollPausedUntil = msg.pausedUntil
+			detail = "auto refresh paused until " + msg.pausedUntil.Local().Format("15:04")
+		}
+		m.githubStatus = offlineStatus(msg.err, detail, m.navigator.FetchedAt)
 		return m, m.sync()
+	}
+	if msg.fetchedAt == "" {
+		m.pollPausedUntil = time.Time{}
 	}
 	selectedNumber := m.prList.selectedPRNumber()
 	if msg.appendPage {
@@ -152,7 +160,7 @@ func (m Model) handlePRListRefreshed(msg prListRefreshed) (Model, tea.Cmd) {
 	m.applyPRFilters(selectedNumber)
 	cmds := []tea.Cmd{m.sync(), loadListAvatarColors(m.prList.generation, msg.page.PRs)}
 	if needStacks {
-		cmds = append(cmds, resolvePRStacks(m.client, m.resolveStackGit, m.prList.generation, msg.key, page.prs, m.defaultBranch, page.hasNext, m.searchingStacks()))
+		cmds = append(cmds, resolvePRStacks(m.stackResolver(), m.prList.generation, msg.key, page.prs, page.hasNext, m.searchingStacks()))
 	}
 	// A page taken from the shared cache is already in the file.
 	if cacheUpdated && msg.fetchedAt == "" {
