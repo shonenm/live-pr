@@ -22,6 +22,7 @@ type prListRefreshed struct {
 	stackPRs     []gh.PR
 	stackParents map[int]int
 	err          error
+	pausedUntil  time.Time // when to poll again after err, a rate limit
 	// fetchedAt is set when the page is another process's fetch taken from
 	// the shared navigator cache rather than a response from GitHub.
 	fetchedAt string
@@ -44,6 +45,7 @@ type viewPolled struct {
 	stackPRs     []gh.PR
 	stackParents map[int]int
 	err          error
+	pausedUntil  time.Time
 }
 
 // navigatorWatchTick checks the shared navigator cache for a write by another

@@ -113,6 +113,10 @@ Mermaid rendering (with `termaid` installed) are included.
   `merge:`, and OR groups containing them are local post-filters. The `/`
   filter is ANDed with the active view's query; use All to search without
   a view restriction. GitHub Search caps any query at its first 1,000 results.
+- Stack parents outside the loaded rows are looked up in a scan of the open
+  PRs. Every view shares it for ten minutes; `r`, a changed base, or a changed
+  ancestor scans again. When GitHub's API rate limit is used up, the list
+  stops refreshing itself until the reset and the status line says when.
 - Review drafts live under repository XDG state, isolated by PR number and
   head commit. Submission re-checks the GitHub head SHA and refuses stale
   line comments after a push.

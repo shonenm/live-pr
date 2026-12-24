@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -520,9 +521,100 @@ func TestResolveStackMembersFindsDescendants(t *testing.T) {
 			return nil, nil
 		},
 	}
-	resolveStackMembers(client, nil, []gh.PR{all[5]}, "main", true, true)
+	stackResolver{client: client, defaultBranch: "main"}.members([]gh.PR{all[5]}, true, true)
 	slices.Sort(fetched)
 	if !slices.Equal(fetched, []int{1, 3, 4}) {
 		t.Fatalf("fetched = %v, want the ancestor, descendant and sibling of #2", fetched)
+	}
+}
+
+func TestOpenPRScanIsReusedUntilAStackChanges(t *testing.T) {
+	root := gh.PR{Number: 1, State: "OPEN", BaseRefName: "main", HeadRefName: "root"}
+	mid := gh.PR{Number: 2, State: "OPEN", BaseRefName: "root", HeadRefName: "mid"}
+	leaf := gh.PR{Number: 3, State: "OPEN", BaseRefName: "mid", HeadRefName: "leaf"}
+	orphan := gh.PR{Number: 4, State: "OPEN", BaseRefName: "release/1.x", BaseRefOID: "r1", HeadRefName: "orphan"}
+	open := []gh.PR{root, mid, leaf, orphan}
+	rows := map[int]gh.PR{1: root, 2: mid}
+	scans := 0
+	var scanErr error
+	resolver := stackResolver{defaultBranch: "main", refs: &openPRRefs{}, client: &fakeGH{
+		listOpenPRRefs: func() ([]gh.PR, error) {
+			scans++
+			return open, scanErr
+		},
+		findPRListRows: func(numbers []int) ([]gh.PR, error) {
+			var out []gh.PR
+			for _, n := range numbers {
+				out = append(out, rows[n])
+			}
+			return out, nil
+		},
+	}}
+	expect := func(step string, loaded []gh.PR, wantScans int, want ...int) {
+		t.Helper()
+		stackPRs, _ := resolver.ancestors(loaded, true)
+		var got []int
+		for _, pr := range stackPRs {
+			got = append(got, pr.Number)
+		}
+		slices.Sort(got)
+		if scans != wantScans || !slices.Equal(got, want) {
+			t.Fatalf("%s: scans = %d, ancestors = %v, want %d, %v", step, scans, got, wantScans, want)
+		}
+	}
+	expect("first load", []gh.PR{leaf, orphan}, 1, 1, 2)
+	expect("next poll, with a base no PR has", []gh.PR{leaf, orphan}, 1, 1, 2)
+	expect("another view", []gh.PR{mid}, 1, 1)
+
+	orphan.BaseRefOID = "r2"
+	expect("moved base", []gh.PR{leaf, orphan}, 2, 1, 2)
+	expect("after the moved base", []gh.PR{leaf, orphan}, 2, 1, 2)
+
+	// #1 is merged and #2 retargeted, which only the fetched rows show.
+	merged, retargeted := root, mid
+	merged.State, retargeted.BaseRefName = "MERGED", "main"
+	rows[1], rows[2] = merged, retargeted
+	open = []gh.PR{retargeted, leaf, orphan}
+	expect("changed ancestor", []gh.PR{leaf, orphan}, 3, 2)
+
+	resolver.refs.expire()
+	expect("manual refresh", []gh.PR{leaf}, 4, 2)
+
+	resolver.refs.scannedAt = time.Now().Add(-maxOpenPRRefsAge)
+	scanErr = errors.New("API rate limit exceeded")
+	expect("failed scan keeps the last one", []gh.PR{leaf}, 5, 2)
+	scanErr = nil
+	expect("retry after the failure", []gh.PR{leaf}, 6, 2)
+	expect("reuse again", []gh.PR{leaf}, 6, 2)
+}
+
+func TestResolveStackMembersFollowsBaseParentsOfFetchedRows(t *testing.T) {
+	root := gh.PR{Number: 1, State: "OPEN", BaseRefName: "main", HeadRefName: "root", HeadRefOID: "root-tip"}
+	// #2 sits on a synthetic merge of #1, which only its own row says.
+	ref := gh.PR{Number: 2, State: "OPEN", BaseRefName: "stack-base", BaseRefOID: "merge", HeadRefName: "mid"}
+	row := ref
+	row.BaseRefParents = []string{"main-tip", "root-tip"}
+	leaf := gh.PR{Number: 3, State: "OPEN", BaseRefName: "mid", HeadRefName: "leaf"}
+	client := &fakeGH{
+		listOpenPRRefs: func() ([]gh.PR, error) { return []gh.PR{leaf, ref, root}, nil },
+		findPRListRows: func(numbers []int) ([]gh.PR, error) {
+			if slices.Equal(numbers, []int{2}) {
+				return []gh.PR{row}, nil
+			}
+			return []gh.PR{root}, nil
+		},
+	}
+	stackPRs, _ := stackResolver{client: client, defaultBranch: "main"}.ancestors([]gh.PR{leaf}, true)
+	if len(stackPRs) != 2 || stackPRs[0].Number != 2 || stackPRs[1].Number != 1 {
+		t.Fatalf("ancestors = %#v, want #2 then #1", stackPRs)
+	}
+}
+
+func TestRefreshKeyScansOpenPRsAgain(t *testing.T) {
+	m := twoStackModel(t)
+	m.openPRRefs = &openPRRefs{}
+	pressKeys(m, "r")
+	if !m.openPRRefs.expired.Load() {
+		t.Fatal("r kept the last scan of the open PRs")
 	}
 }
