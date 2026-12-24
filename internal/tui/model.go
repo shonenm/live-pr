@@ -283,6 +283,7 @@ func (it conversationItem) compactActivity() bool {
 type githubClient interface {
 	SearchPRs(query, cursor string) (gh.PRPage, error)
 	ListOpenPRRefs() ([]gh.PR, error)
+	RateLimitReset() time.Time
 	FindPRListRows(numbers []int) ([]gh.PR, error)
 	FindForHead(head string) (gh.PR, error)
 	FindPreview(number int) (gh.PR, error)
@@ -313,6 +314,7 @@ type Model struct {
 	client                    githubClient
 	checkoutHead              func(branch string) error
 	resolveStackGit           stackGitResolver
+	openPRRefs                *openPRRefs
 	screen                    screen
 	root                      string
 	repository                string
@@ -355,6 +357,7 @@ type Model struct {
 	pollTimers                *pollTimers
 	poller                    *pollLock
 	prListPollSeq             int
+	pollPausedUntil           time.Time // GitHub's rate limit is used up until then
 	navigatorWatchSeq         int
 	revisionRelation          git.RevisionRelation
 	revisionAhead             int
@@ -486,6 +489,7 @@ func New(version string, opts ...Option) (Model, error) {
 		poller:          &pollLock{},
 		checkoutHead:    git.CheckoutPullHead,
 		resolveStackGit: resolveStackParentsGit,
+		openPRRefs:      &openPRRefs{},
 		screen:          prListScreen,
 		version:         version,
 		options:         opts,

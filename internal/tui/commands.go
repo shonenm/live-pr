@@ -198,7 +198,14 @@ func fetchPRList(client githubClient, generation uint64, key, query, cursor stri
 				page.TotalCount, page.PageInfo = next.TotalCount, next.PageInfo
 			}
 		}
-		return prListRefreshed{generation: generation, key: key, appendPage: appendPage, page: page, err: err}
+		var pausedUntil time.Time
+		if gh.IsRateLimited(err) {
+			pausedUntil = client.RateLimitReset()
+			if pausedUntil.IsZero() {
+				pausedUntil = time.Now().Add(rateLimitPause)
+			}
+		}
+		return prListRefreshed{generation: generation, key: key, appendPage: appendPage, page: page, err: err, pausedUntil: pausedUntil}
 	}
 }
 
@@ -249,6 +256,7 @@ func fetchGitHub(client githubClient, head string, number int, generation uint64
 const (
 	localPollInterval      = 2 * time.Second
 	prListPollInterval     = time.Minute
+	rateLimitPause         = 5 * time.Minute // when GitHub does not say how long
 	navigatorWatchInterval = 2 * time.Second
 )
 

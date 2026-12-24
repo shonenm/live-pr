@@ -235,7 +235,10 @@ func (b *baseRefNode) parentOIDs() []string {
 }
 
 const (
-	baseRefParentsSelection = `baseRef{target{... on Commit{parents(first:10){nodes{oid parents(first:5){nodes{oid}}}}}}}`
+	// GitHub prices a query by the connections it may open, so nesting here is
+	// multiplied by every row. A merge commit has two parents; an octopus merge
+	// is left to the local git lookup.
+	baseRefParentsSelection = `baseRef{target{... on Commit{parents(first:2){nodes{oid parents(first:2){nodes{oid}}}}}}}`
 	prListNodeSelection     = `number url title state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isDraft isCrossRepository mergeable mergeStateStatus reviewDecision additions deletions changedFiles updatedAt createdAt author{login avatarUrl} assignees(first:10){nodes{login avatarUrl}} reviewRequests(first:20){nodes{requestedReviewer{... on User{login avatarUrl}}}} labels(first:20){nodes{name color}} statusCheckRollup{state contexts{checkRunCountsByState{count state} statusContextCountsByState{count state}}}`
 	maxOpenPRRefPages       = 5
 	maxPRListRowBatch       = 25
@@ -512,7 +515,9 @@ func (c Client) SearchPRs(query, cursor string) (PRPage, error) {
 
 // ListOpenPRRefs fetches lightweight branch and commit metadata for open PRs
 // across pages (up to maxOpenPRRefPages * 100 PRs) so stack ancestry can be
-// resolved even when parent PRs sit on unloaded search pages.
+// resolved even when parent PRs sit on unloaded search pages. BaseRefParents
+// stays empty: selecting it for every open PR costs ten times the rest of the
+// query, and FindPRListRows has it for the few PRs that matter.
 func (c Client) ListOpenPRRefs() ([]PR, error) {
 	repoName, err := c.repositoryName()
 	if err != nil {
@@ -522,7 +527,7 @@ func (c Client) ListOpenPRRefs() ([]PR, error) {
 	if !ok {
 		return nil, fmt.Errorf("invalid repository %q", repoName)
 	}
-	const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC},after:$after){nodes{number state baseRefName baseRefOid ` + baseRefParentsSelection + ` headRefName headRefOid isCrossRepository} pageInfo{hasNextPage endCursor}}}}`
+	const query = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC},after:$after){nodes{number state baseRefName baseRefOid headRefName headRefOid isCrossRepository} pageInfo{hasNextPage endCursor}}}}`
 	var prs []PR
 	after := ""
 	for range maxOpenPRRefPages {
@@ -539,10 +544,7 @@ func (c Client) ListOpenPRRefs() ([]PR, error) {
 			Data struct {
 				Repository struct {
 					PullRequests struct {
-						Nodes []struct {
-							PR
-							BaseRef *baseRefNode `json:"baseRef"`
-						} `json:"nodes"`
+						Nodes    []PR     `json:"nodes"`
 						PageInfo PageInfo `json:"pageInfo"`
 					} `json:"pullRequests"`
 				} `json:"repository"`
@@ -558,13 +560,9 @@ func (c Client) ListOpenPRRefs() ([]PR, error) {
 			return nil, fmt.Errorf("query open PR refs: %s", page.Errors[0].Message)
 		}
 		connection := page.Data.Repository.PullRequests
-		for _, node := range connection.Nodes {
-			pr := node.PR
+		for _, pr := range connection.Nodes {
 			if pr.State == "" {
 				pr.State = "OPEN"
-			}
-			if parents := node.BaseRef.parentOIDs(); len(parents) > 0 {
-				pr.BaseRefParents = parents
 			}
 			prs = append(prs, pr)
 		}
@@ -1083,6 +1081,33 @@ func commandError(op string, out []byte, err error) error {
 	return fmt.Errorf("%s: %w: %s", op, err, msg)
 }
 
+// IsRateLimited reports whether GitHub refused the request over its API rate
+// limit, primary or secondary.
+func IsRateLimited(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "rate limit")
+}
+
+// RateLimitReset returns when the exhausted GraphQL quota is refilled, or the
+// zero time when GitHub does not report it as exhausted. Asking is free.
+func (c Client) RateLimitReset() time.Time {
+	out, err := c.run("api", "rate_limit")
+	if err != nil {
+		return time.Time{}
+	}
+	var limits struct {
+		Resources struct {
+			GraphQL struct {
+				Remaining int   `json:"remaining"`
+				Reset     int64 `json:"reset"`
+			} `json:"graphql"`
+		} `json:"resources"`
+	}
+	if json.Unmarshal(out, &limits) != nil || limits.Resources.GraphQL.Remaining > 0 || limits.Resources.GraphQL.Reset == 0 {
+		return time.Time{}
+	}
+	return time.Unix(limits.Resources.GraphQL.Reset, 0)
+}
+
 // StatusHint classifies a fetch failure for the status line so the TUI can
 // tell setup problems apart from being offline. It returns "" when the
 // failure looks like plain network trouble — callers keep their existing
@@ -1094,6 +1119,9 @@ func StatusHint(err error) string {
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return "gh not installed"
+	}
+	if IsRateLimited(err) {
+		return "API rate limit reached"
 	}
 	lower := strings.ToLower(err.Error())
 	// gh's unauthenticated hint ("To get started with GitHub CLI, please

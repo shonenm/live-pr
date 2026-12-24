@@ -533,6 +533,7 @@ func TestStatusHint(t *testing.T) {
 		{"broken query stderr", commandError("gh api graphql", nil, runError(errors.New("exit status 1"), defaultRunTimeout, false, "GraphQL: Field 'nope' doesn't exist on type 'PullRequest' (search)")), "GraphQL: Field 'nope' doesn't exist on type 'PullRequest' (search)"},
 		{"long stderr truncated", commandError("gh api graphql", nil, runError(errors.New("exit status 1"), defaultRunTimeout, false, longStderr)), string([]rune(longStderr)[:79]) + "…"},
 		{"offline gh stderr", commandError("gh pr list", nil, runError(errors.New("exit status 1"), defaultRunTimeout, false, "error connecting to api.github.com\ncheck your internet connection")), ""},
+		{"rate limit", commandError("gh api graphql", nil, runError(errors.New("exit status 1"), defaultRunTimeout, false, "gh: API rate limit already exceeded for user ID 1.")), "API rate limit reached"},
 		{"plain network error", errors.New("dial tcp 140.82.113.6:443: connect: connection refused"), ""},
 		{"timeout", commandError("gh pr list", nil, runError(errors.New("signal: killed"), defaultRunTimeout, true, "")), ""},
 	}
@@ -664,18 +665,23 @@ func TestSearchPRsDecodesBaseRefParentsInBFSOrder(t *testing.T) {
 	}
 }
 
-func TestListOpenPRRefsPaginatesAndDecodesBaseParents(t *testing.T) {
+func TestListOpenPRRefsPaginatesWithoutNestedConnections(t *testing.T) {
 	var calls int
 	var cursors []string
 	client := Client{repo: &repositoryIdentity{nameWithOwner: "acme/repo"}, run: func(args ...string) ([]byte, error) {
 		calls++
 		joined := strings.Join(args, " ")
+		// GitHub charges for connections per row: one below pullRequests
+		// multiplies the price of a scan by the page size.
+		if strings.Contains(joined, "parents(") {
+			t.Errorf("the scan selects a connection per PR: %s", joined)
+		}
 		if strings.Contains(joined, "after=C1") {
 			cursors = append(cursors, "C1")
 			return []byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"number":1984,"state":"OPEN","baseRefName":"main","headRefName":"spec-1","headRefOid":"c7d340708"}],"pageInfo":{"hasNextPage":false}}}}}`), nil
 		}
 		cursors = append(cursors, "")
-		return []byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"number":1898,"state":"OPEN","baseRefName":"1867-stack-base","baseRefOid":"23ec1994b","baseRef":{"target":{"parents":{"nodes":[{"oid":"de7d68e1a"},{"oid":"cd5451179"}]}}},"headRefName":"1867-feat","headRefOid":"67b8220d7"}],"pageInfo":{"hasNextPage":true,"endCursor":"C1"}}}}}`), nil
+		return []byte(`{"data":{"repository":{"pullRequests":{"nodes":[{"number":1898,"state":"OPEN","baseRefName":"1867-stack-base","baseRefOid":"23ec1994b","headRefName":"1867-feat","headRefOid":"67b8220d7"}],"pageInfo":{"hasNextPage":true,"endCursor":"C1"}}}}}`), nil
 	}}
 	refs, err := client.ListOpenPRRefs()
 	if err != nil {
@@ -684,7 +690,7 @@ func TestListOpenPRRefsPaginatesAndDecodesBaseParents(t *testing.T) {
 	if calls != 2 || !reflect.DeepEqual(cursors, []string{"", "C1"}) || len(refs) != 2 {
 		t.Fatalf("calls=%d cursors=%v refs=%#v", calls, cursors, refs)
 	}
-	if refs[0].Number != 1898 || !reflect.DeepEqual(refs[0].BaseRefParents, []string{"de7d68e1a", "cd5451179"}) || refs[1].Number != 1984 {
+	if refs[0].Number != 1898 || refs[0].BaseRefOID != "23ec1994b" || refs[1].Number != 1984 {
 		t.Fatalf("refs = %#v", refs)
 	}
 }
@@ -701,5 +707,24 @@ func TestFindPRListRowsBatchesAndPreservesOrder(t *testing.T) {
 	}
 	if len(queries) != 1 || len(rows) != 2 || rows[0].Number != 1984 || rows[1].Number != 1989 {
 		t.Fatalf("rows=%#v queries=%v", rows, queries)
+	}
+}
+
+func TestRateLimitResetOnlyWhenExhausted(t *testing.T) {
+	for name, test := range map[string]struct {
+		out  string
+		err  error
+		want time.Time
+	}{
+		"exhausted": {out: `{"resources":{"graphql":{"remaining":0,"reset":1700000000}}}`, want: time.Unix(1700000000, 0)},
+		"left over": {out: `{"resources":{"graphql":{"remaining":12,"reset":1700000000}}}`},
+		"offline":   {err: errors.New("exit status 1")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := Client{run: func(...string) ([]byte, error) { return []byte(test.out), test.err }}
+			if got := client.RateLimitReset(); !got.Equal(test.want) {
+				t.Fatalf("reset = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
